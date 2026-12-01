@@ -22,9 +22,37 @@
 "Idle Screen" = "Idle Screen";
 "Agents" = "Agents";
 "Matrix" = "Matrix";
-"Life" = "Life";
 "Stars" = "Stars";
 "Portrait" = "Portrait";
+"Bioluminescence" = "Bioluminescence";
+"Spectral Knot" = "Spectral Knot";
+"Dendrites" = "Dendrites";
+"Circuit Board" = "Circuit Board";
+"Black Hole" = "Black Hole";
+"Process closed" = "Closed";
+"All processes closed" = "All processes closed";
+"%d process" = "%d process";
+"%d processes" = "%d processes";
+"cyclop · resting" = "cyclop · resting";
+"cyclop · watching agents" = "cyclop · watching agents";
+"esc / click — leave" = "esc / click — leave";
+"sessions" = "sessions";
+"·" = "·";
+"│" = "│";
+
+/* In-app updates */
+"%@ failed" = "%@ failed";
+"Check for Updates" = "Check for Updates";
+"Checking for Updates…" = "Checking for Updates…";
+"Download %@ from GitHub" = "Download %@ from GitHub";
+"Download failed" = "Download failed";
+"GitHub did not answer" = "GitHub did not answer";
+"Installing Update…" = "Installing Update…";
+"The downloaded app is not signed by Cyclop" = "The downloaded app is not signed by Cyclop";
+"The downloaded app is not the expected version" = "The downloaded app is not the expected version";
+"Up to Date · %@" = "Up to Date · %@";
+"Update failed: %@" = "Update failed: %@";
+"Update to %@" = "Update to %@";
 "Color" = "Color";
 "Quit" = "Quit";
 
@@ -166,6 +194,13 @@
 "This month" = "This month";
 "Cost" = "Cost";
 "No OpenCode sessions found yet" = "No OpenCode sessions found yet";
+
+"Connect Gemini in Settings" = "Connect Gemini in Settings";
+"Connect Gemini in Chrome…" = "Connect Gemini in Chrome…";
+"Sign in to Gemini in Chrome" = "Sign in to Gemini in Chrome";
+"Gemini limits unavailable" = "Gemini limits unavailable";
+"In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile." = "In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile.";
+"Could not prepare the Gemini extension. Open the bundled Cyclop app and try again." = "Could not prepare the Gemini extension. Open the bundled Cyclop app and try again.";
 
 /* Usage tab: grid shown when every card has been turned off in Settings. */
 "No usage cards enabled — turn some on in Settings" = "No usage cards enabled — turn some on in Settings";

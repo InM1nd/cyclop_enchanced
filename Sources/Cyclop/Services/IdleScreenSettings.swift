@@ -7,7 +7,8 @@ final class IdleScreenSettings: ObservableObject {
     static let shared = IdleScreenSettings()
 
     enum Style: String, CaseIterable, Identifiable {
-        case agents, matrix, life, stars, portrait
+        case agents, matrix, stars, portrait
+        case bioluminescence, spectralKnot, dendrites, circuitBoard, blackHole
 
         var id: String { rawValue }
 
@@ -15,9 +16,13 @@ final class IdleScreenSettings: ObservableObject {
             switch self {
             case .agents: "Agents"
             case .matrix: "Matrix"
-            case .life: "Life"
             case .stars: "Stars"
             case .portrait: "Portrait"
+            case .bioluminescence: "Bioluminescence"
+            case .spectralKnot: "Spectral Knot"
+            case .dendrites: "Dendrites"
+            case .circuitBoard: "Circuit Board"
+            case .blackHole: "Black Hole"
             }
         }
 
@@ -25,9 +30,24 @@ final class IdleScreenSettings: ObservableObject {
             switch self {
             case .agents: "#59EB8C"
             case .matrix: "#33FF66"
-            case .life: "#7DFFB3"
             case .stars: "#F0E6A8"
             case .portrait: "#8EC5FF"
+            case .bioluminescence: "#9DF6DD"
+            case .spectralKnot: "#D4E5FF"
+            case .dendrites: "#DAA4C6"
+            case .circuitBoard: "#A6D9A1"
+            case .blackHole: "#FFA379"
+            }
+        }
+
+        var artwork: IdleArtwork? {
+            switch self {
+            case .agents, .matrix, .stars, .portrait: nil
+            case .bioluminescence: .jelly
+            case .spectralKnot: .knot
+            case .dendrites: .dendrite
+            case .circuitBoard: .board
+            case .blackHole: .blackhole
             }
         }
     }
@@ -46,7 +66,6 @@ final class IdleScreenSettings: ObservableObject {
     init() {
         let raw = UserDefaults.standard.string(forKey: Self.styleKey)
         switch raw {
-        case "waves", "fireflies": style = .life
         case "tunnel", "helix": style = .portrait
         case let value?:
             style = Style(rawValue: value) ?? .agents
@@ -59,13 +78,9 @@ final class IdleScreenSettings: ObservableObject {
 
     private func migrateColorKeys() {
         var next = hexByStyle
-        if next["life"] == nil {
-            next["life"] = next["fireflies"] ?? next["waves"]
-        }
         if next["portrait"] == nil {
             next["portrait"] = next["helix"] ?? next["tunnel"]
         }
-        next = next.compactMapValues { $0 }
         if next != hexByStyle {
             hexByStyle = next
             UserDefaults.standard.set(hexByStyle, forKey: Self.colorsKey)

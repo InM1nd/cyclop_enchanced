@@ -79,6 +79,12 @@ enum CyclopLogicCheck {
         expect(UsageGrid.rows(for: 2) == 1 && UsageGrid.columns(for: 2) == 2, "2 → 1×2")
         expect(UsageGrid.rows(for: 3) == 1 && UsageGrid.columns(for: 3) == 3, "3 → 1×3")
         expect(UsageGrid.rows(for: 4) == 2 && UsageGrid.columns(for: 4) == 2, "4 → 2×2")
+        expect(UsageGrid.rows(for: 5) == 2 && UsageGrid.columns(for: 5) == 3, "5 → 2×3")
+
+        let english = Locale(identifier: "en_US")
+        expect(CodexCreditBalance.formatted("2482.5962375000", locale: english) == "2,482.60", "Codex balance rounds to two places")
+        expect(CodexCreditBalance.formatted("0", locale: english) == "0.00", "Codex zero balance")
+        expect(CodexCreditBalance.formatted("Unlimited", locale: english) == "Unlimited", "Codex text balance is preserved")
 
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")

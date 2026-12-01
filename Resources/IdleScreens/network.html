@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cyclop</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
+  .scene {
+    --mono: "SF Mono", Menlo, monospace;
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    font-family: var(--mono);
+  }
+  [data-kind="blackhole"] { background: radial-gradient(ellipse at 50% 49%, #1c1323, #0c0b17 48%, #080910 78%); }
+  [data-kind="dendrite"] { background: radial-gradient(ellipse at 48% 49%, #20172d, #100e1a 52%, #090a12 82%); }
+  [data-kind="board"] { background: radial-gradient(ellipse at 50% 50%, #162620, #0d1715 61%, #080f0e 84%); }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud { display: flex; justify-content: space-between; position: absolute; inset: 3.8vh 4vw auto; font-size: clamp(10px, 1.08vw, 18px); letter-spacing: .10em; }
+  .hud-title { color: #a297b3; }
+  .hud-title span { margin-right: .4em; color: #d7afd1; }
+  .summary { color: #edccaa; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  [data-kind="board"] .hud-title { color: #87a29a; }
+  [data-kind="board"] .summary, [data-kind="board"] .hud-title span { color: #c6e4cc; }
+  .node { position: absolute; inset: var(--y) auto auto var(--x); transform: translate(-50%, -50%); color: var(--tint); text-align: center; }
+  .node::before { content: ""; position: absolute; inset: -15% -12%; z-index: -1; background: radial-gradient(ellipse, #100e19 19%, transparent 72%); }
+  .avatar {
+    margin: 0; white-space: pre; user-select: none;
+    font: 650 clamp(4px, min(.92vw, 1.37vh), 16px)/.84 var(--mono);
+    text-shadow: 0 0 8px color-mix(in srgb, currentColor 28%, transparent);
+  }
+  .identity {
+    position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+    min-width: max-content; padding: 3px 8px 4px; display: grid; gap: 2px;
+    background: radial-gradient(ellipse at center, #100e18 34%, transparent 77%);
+  }
+  .node strong { font-size: clamp(11px, min(1.75vw, 3.2vh), 27px); line-height: 1.2; font-weight: 650; }
+  .node .status { color: #b6aabb; font-size: clamp(9px, 1.04vw, 18px); font-variant-numeric: tabular-nums; }
+  .node .signal { color: var(--tint); }
+  .node[data-count="0"], .node[data-count="0"] .status, .node[data-count="0"] .signal { color: #807889; }
+</style>
+<script defer src="palette.js"></script>
+<script defer src="network.js"></script>
+</head>
+<body>
+  <div class="scene">
+    <canvas aria-hidden="true"></canvas>
+    <div class="hud">
+      <span class="hud-title"><span>[/]</span> CYCLOP / AGENTS</span>
+      <span class="summary"></span>
+    </div>
+  </div>
+</body>
+</html>

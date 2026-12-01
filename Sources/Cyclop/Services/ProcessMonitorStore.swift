@@ -1,7 +1,8 @@
+import Darwin
 import Foundation
 
-/// How many Claude Code, Codex, Cursor Agent and OpenCode CLI processes are
-/// running right now — a plain `ps` scan, matched by executable name.
+/// Counts the supported CLI processes from a `ps` scan. The npm build of
+/// Gemini CLI runs under Node, so it also checks Node's script argument.
 ///
 /// ChatGPT's desktop app happens to bundle its own binary also named
 /// `codex` (an internal codename, unrelated to the Codex CLI), so a codex
@@ -14,6 +15,15 @@ final class ProcessMonitorStore: ObservableObject {
     @Published private(set) var codexCount = 0
     @Published private(set) var cursorCount = 0
     @Published private(set) var opencodeCount = 0
+    @Published private(set) var geminiCount = 0
+
+    private struct Counts {
+        var claude = 0
+        var codex = 0
+        var cursor = 0
+        var opencode = 0
+        var gemini = 0
+    }
 
     private var timer: Timer?
     /// Frequent enough that starting a session in another window shows up
@@ -43,35 +53,55 @@ final class ProcessMonitorStore: ObservableObject {
             codexCount = counts.codex
             cursorCount = counts.cursor
             opencodeCount = counts.opencode
+            geminiCount = counts.gemini
         }
     }
 
-    private static nonisolated func scan() async -> (claude: Int, codex: Int, cursor: Int, opencode: Int) {
+    private static nonisolated func scan() async -> Counts {
         await Task.detached(priority: .utility) {
-            guard let output = commandNames() else { return (0, 0, 0, 0) }
-            var claude = 0
-            var codex = 0
-            var cursor = 0
-            var opencode = 0
+            var counts = Counts()
+            guard let output = commandNames() else { return counts }
             for line in output.split(separator: "\n") {
-                let path = String(line)
+                let columns = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                guard columns.count == 2, let pid = Int32(columns[0]) else { continue }
+                let path = String(columns[1])
                 switch (path as NSString).lastPathComponent {
-                case "claude": claude += 1
-                case "codex" where !path.contains("ChatGPT.app"): codex += 1
-                case "cursor-agent": cursor += 1
-                case "opencode": opencode += 1
+                case "claude": counts.claude += 1
+                case "codex" where !path.contains("ChatGPT.app"): counts.codex += 1
+                case "cursor-agent": counts.cursor += 1
+                case "opencode": counts.opencode += 1
+                case "gemini": counts.gemini += 1
+                case "node" where nodeRunsGemini(pid: pid): counts.gemini += 1
                 default: break
                 }
             }
-            return (claude, codex, cursor, opencode)
+            return counts
         }.value
     }
 
-    /// One command name per line, the same list `ps` shows in Activity Monitor.
+    /// Read argv[1] for Node's npm launchers. KERN_PROCARGS2 preserves spaces
+    /// in paths. The argv header and executable path precede the arguments.
+    private static nonisolated func nodeRunsGemini(pid: Int32) -> Bool {
+        var request = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&request, u_int(request.count), nil, &size, nil, 0) == 0, size > 4 else { return false }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctl(&request, u_int(request.count), &bytes, &size, nil, 0) == 0, size > 4,
+              bytes.withUnsafeBytes({ $0.loadUnaligned(as: Int32.self) }) > 1,
+              let executableEnd = bytes[4..<size].firstIndex(of: 0),
+              let argvStart = bytes[executableEnd..<size].firstIndex(where: { $0 != 0 }),
+              let argvZeroEnd = bytes[argvStart..<size].firstIndex(of: 0),
+              let scriptEnd = bytes[(argvZeroEnd + 1)..<size].firstIndex(of: 0)
+        else { return false }
+        let script = String(decoding: bytes[(argvZeroEnd + 1)..<scriptEnd], as: UTF8.self)
+        return (script as NSString).lastPathComponent == "gemini"
+            || (script.contains("/@google/gemini-cli/") && script.hasSuffix("/gemini.js"))
+    }
+
     private static nonisolated func commandNames() -> String? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-Ao", "comm="]
+        task.arguments = ["-Aww", "-o", "pid=", "-o", "comm="]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice

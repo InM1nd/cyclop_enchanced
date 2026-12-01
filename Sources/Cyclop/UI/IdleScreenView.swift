@@ -5,8 +5,7 @@ struct IdleScreenView: View {
     @ObservedObject var sessions: ProcessMonitorStore
     @ObservedObject var settings: IdleScreenSettings
     @ObservedObject var session: IdleScreenSession
-
-    @StateObject private var life = LifeBoard()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let frameInterval = 1.0 / 30.0
     private static let matrixGlyphs = Array("ｦｧｨｩｪｫｬｭｮｯｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ012345789Z:.=*+-<>¦｜")
@@ -25,29 +24,42 @@ struct IdleScreenView: View {
         ZStack {
             Color.black
             if session.isLive {
-                TimelineView(.animation(minimumInterval: Self.frameInterval)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let accent = settings.accent
+                if let artwork = settings.style.artwork {
                     ZStack {
-                        Canvas { context, size in
-                            switch settings.style {
-                            case .agents:
-                                drawAgents(context: context, size: size, t: t, accent: accent)
-                            case .matrix:
-                                drawMatrix(context: context, size: size, t: t, accent: accent)
-                            case .life:
-                                life.sync(t: t, size: size)
-                                drawLife(context: context, size: size, accent: accent)
-                            case .stars:
-                                drawStars(context: context, size: size, t: t, accent: accent)
-                            case .portrait:
-                                drawPortrait(context: context, size: size, t: t, accent: accent)
-                            }
-                        }
-                        hint(
-                            accent: accent.opacity(0.45 + 0.25 * sin(t * 2.0)),
-                            portraitResting: settings.style == .portrait ? portraitResting(at: t) : nil
+                        IdleArtworkView(
+                            artwork: artwork,
+                            counts: [sessions.claudeCount, sessions.codexCount, sessions.cursorCount, sessions.geminiCount],
+                            accent: settings.hex(for: settings.style),
+                            defaultAccent: settings.style.defaultHex,
+                            reduceMotion: reduceMotion
                         )
+                        .accessibilityLabel(localized(settings.style.titleKey))
+                        hint(accent: settings.accent.opacity(0.65))
+                    }
+                } else {
+                    TimelineView(.animation(minimumInterval: Self.frameInterval)) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        let accent = settings.accent
+                        ZStack {
+                            Canvas { context, size in
+                                switch settings.style {
+                                case .agents:
+                                    drawAgents(context: context, size: size, t: t, accent: accent)
+                                case .matrix:
+                                    drawMatrix(context: context, size: size, t: t, accent: accent)
+                                case .stars:
+                                    drawStars(context: context, size: size, t: t, accent: accent)
+                                case .portrait:
+                                    drawPortrait(context: context, size: size, t: t, accent: accent)
+                                case .bioluminescence, .spectralKnot, .dendrites, .circuitBoard, .blackHole:
+                                    break
+                                }
+                            }
+                            hint(
+                                accent: accent.opacity(0.45 + 0.25 * sin(t * 2.0)),
+                                portraitResting: settings.style == .portrait ? portraitResting(at: t) : nil
+                            )
+                        }
                     }
                 }
             }
@@ -220,27 +232,6 @@ struct IdleScreenView: View {
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .foregroundColor(color),
                     at: CGPoint(x: CGFloat(col) * cell + 1, y: CGFloat(rowF) * cell),
-                    anchor: .topLeading
-                )
-            }
-        }
-    }
-
-    // MARK: - Life (Conway)
-
-    private func drawLife(context: GraphicsContext, size: CGSize, accent: Color) {
-        let cell = life.cell
-        for row in 0..<life.rows {
-            for col in 0..<life.cols {
-                guard life.alive(col: col, row: row) else { continue }
-                let age = life.age(col: col, row: row)
-                let ch = age > 4 ? "█" : (age > 2 ? "▓" : (age > 1 ? "▒" : "░"))
-                let alpha = min(1.0, 0.45 + Double(age) * 0.12)
-                context.draw(
-                    Text(ch)
-                        .font(.system(size: cell - 2, weight: .medium, design: .monospaced))
-                        .foregroundColor(accent.opacity(alpha)),
-                    at: CGPoint(x: CGFloat(col) * cell, y: CGFloat(row) * cell),
                     anchor: .topLeading
                 )
             }
@@ -739,81 +730,5 @@ struct IdleScreenView: View {
         }
         .padding(.bottom, 36)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-}
-
-// MARK: - Conway board
-
-@MainActor
-final class LifeBoard: ObservableObject {
-    private(set) var cols = 0
-    private(set) var rows = 0
-    private(set) var cell: CGFloat = 12
-    private var cells: [UInt8] = []
-    private var ages: [UInt8] = []
-    private var lastGen = -1
-
-    func alive(col: Int, row: Int) -> Bool {
-        cells[row * cols + col] > 0
-    }
-
-    func age(col: Int, row: Int) -> Int {
-        Int(ages[row * cols + col])
-    }
-
-    func sync(t: TimeInterval, size: CGSize) {
-        let nextCell: CGFloat = 12
-        let nextCols = max(Int(size.width / nextCell), 10)
-        let nextRows = max(Int(size.height / nextCell), 10)
-        if nextCols != cols || nextRows != rows {
-            cols = nextCols
-            rows = nextRows
-            cell = nextCell
-            randomize()
-            lastGen = Int(t * 4)
-        }
-        let gen = Int(t * 4)
-        var steps = gen - lastGen
-        if steps > 8 { steps = 8 }
-        if steps > 0 {
-            for _ in 0..<steps { tick() }
-            lastGen = gen
-        }
-    }
-
-    private func randomize() {
-        let total = cols * rows
-        cells = (0..<total).map { _ in UInt8.random(in: 0...4) == 0 ? 1 : 0 }
-        ages = cells.map { $0 }
-    }
-
-    private func tick() {
-        var next = cells
-        var nextAges = ages
-        for row in 0..<rows {
-            for col in 0..<cols {
-                var n = 0
-                for dy in -1...1 {
-                    for dx in -1...1 where !(dx == 0 && dy == 0) {
-                        let rr = (row + dy + rows) % rows
-                        let cc = (col + dx + cols) % cols
-                        n += Int(cells[rr * cols + cc])
-                    }
-                }
-                let i = row * cols + col
-                let alive = cells[i] > 0
-                let stay = alive && (n == 2 || n == 3)
-                let born = !alive && n == 3
-                if stay || born {
-                    next[i] = 1
-                    nextAges[i] = min(ages[i] &+ 1, 9)
-                } else {
-                    next[i] = 0
-                    nextAges[i] = 0
-                }
-            }
-        }
-        cells = next
-        ages = nextAges
     }
 }

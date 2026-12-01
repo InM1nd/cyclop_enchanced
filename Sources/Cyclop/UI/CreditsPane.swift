@@ -13,6 +13,7 @@ struct CreditsPane: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var cursor: CursorUsageStore
     @ObservedObject var opencode: OpenCodeUsageStore
+    @ObservedObject var gemini: GeminiUsageStore
     @ObservedObject var sessions: ProcessMonitorStore
     @ObservedObject var providers: UsageProviderSettings
 
@@ -45,6 +46,9 @@ struct CreditsPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(RowHeightKey.self) { cardHeight = $0 }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: GeminiUsageBridge.didSync)) { _ in
+            if providers.isEnabled(.gemini) { gemini.reload() }
+        }
     }
 
     @ViewBuilder
@@ -54,6 +58,7 @@ struct CreditsPane: View {
         case .codex: codexContent
         case .cursor: cursorContent
         case .opencode: opencodeContent
+        case .gemini: geminiContent
         }
     }
 
@@ -105,6 +110,8 @@ struct CreditsPane: View {
                     Text("\(currency(used, extra.currency)) / \(currency(limit, extra.currency))")
                         .font(.system(size: 9).monospacedDigit())
                         .foregroundStyle(Theme.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             }
             bar(extra.utilization)
@@ -129,9 +136,11 @@ struct CreditsPane: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.secondary)
                     Spacer(minLength: 4)
-                    Text(balance)
+                    Text(CodexCreditBalance.formatted(balance, locale: Locale(identifier: appLanguage)))
                         .font(.system(size: 9).monospacedDigit())
                         .foregroundStyle(Theme.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             }
             if let asOf = codex.asOf {
@@ -190,24 +199,55 @@ struct CreditsPane: View {
         }
     }
 
+    // MARK: - Gemini
+
+    @ViewBuilder
+    private var geminiContent: some View {
+        brand("GEMINI", running: sessions.geminiCount)
+        switch gemini.snapshot?.report.status {
+        case .ready:
+            if let snapshot = gemini.snapshot {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let window = snapshot.report.fiveHour {
+                            row(title: localized("5-hour window"), percent: window.usedPercent, resetsAt: window.upcomingReset(after: context.date))
+                        }
+                        if let window = snapshot.report.weekly {
+                            row(title: localized("Weekly window"), percent: window.usedPercent, resetsAt: window.upcomingReset(after: context.date))
+                        }
+                        caption(Self.asOfLabel(for: snapshot.syncedAt, now: context.date))
+                    }
+                }
+            }
+        case .signedOut:
+            caption(localized("Sign in to Gemini in Chrome"))
+        case .unavailable:
+            caption(localized("Gemini limits unavailable"))
+        case nil:
+            caption(localized("Connect Gemini in Settings"))
+        }
+    }
+
     // MARK: - Shared row
 
     /// A dot for whether the CLI is running right now, and how many —
     /// separate from the quota above it, since one changes by the minute and
     /// the other by the session.
-    private func brand(_ name: String, running: Int) -> some View {
+    private func brand(_ name: String, running: Int? = nil) -> some View {
         HStack(spacing: 5) {
             Text(name)
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.8)
                 .foregroundStyle(Theme.tertiary)
-            Circle()
-                .fill(running > 0 ? Color.white.opacity(0.85) : Theme.hairline)
-                .frame(width: 5, height: 5)
-            if running > 0 {
-                Text("\(running)")
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.secondary)
+            if let running {
+                Circle()
+                    .fill(running > 0 ? Color.white.opacity(0.85) : Theme.hairline)
+                    .frame(width: 5, height: 5)
+                if running > 0 {
+                    Text("\(running)")
+                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.secondary)
+                }
             }
         }
     }
@@ -334,8 +374,8 @@ struct CreditsPane: View {
         return localized("resets in %@", span)
     }
 
-    private static func asOfLabel(for date: Date) -> String {
-        let interval = -date.timeIntervalSinceNow
+    private static func asOfLabel(for date: Date, now: Date = .now) -> String {
+        let interval = now.timeIntervalSince(date)
         guard interval > 60, let span = elapsedFormatter.string(from: interval) else {
             return localized("as of just now")
         }

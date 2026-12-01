@@ -21,9 +21,23 @@
 "Idle Screen" = "Экран простоя";
 "Agents" = "Агенты";
 "Matrix" = "Матрица";
-"Life" = "Жизнь";
 "Stars" = "Звёзды";
 "Portrait" = "Портрет";
+"Bioluminescence" = "Биолюминесценция";
+"Spectral Knot" = "Спектральный узел";
+"Dendrites" = "Дендриты";
+"Circuit Board" = "Печатная плата";
+"Black Hole" = "Чёрная дыра";
+"Process closed" = "Закрыт";
+"All processes closed" = "Нет запущенных процессов";
+"%d process" = "%d процесс";
+"%d processes" = "Процессы: %d";
+"cyclop · resting" = "cyclop · отдыхает";
+"cyclop · watching agents" = "cyclop · следит за агентами";
+"esc / click — leave" = "esc или клик · выход";
+"sessions" = "сессии";
+"·" = "·";
+"│" = "│";
 "Color" = "Цвет";
 "Quit" = "Выйти";
 
@@ -164,6 +178,13 @@
 "This month" = "В этом месяце";
 "Cost" = "Стоимость";
 "No OpenCode sessions found yet" = "Пока нет сессий OpenCode";
+
+"Connect Gemini in Settings" = "Подключите Gemini в настройках";
+"Connect Gemini in Chrome…" = "Подключить Gemini в Chrome…";
+"Sign in to Gemini in Chrome" = "Войдите в Gemini в Chrome";
+"Gemini limits unavailable" = "Лимиты Gemini недоступны";
+"In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile." = "Откройте chrome://extensions, включите режим разработчика и выберите папку GeminiUsageExtension через «Загрузить распакованное расширение». Войдите в Gemini в этом профиле Chrome.";
+"Could not prepare the Gemini extension. Open the bundled Cyclop app and try again." = "Не удалось подготовить расширение Gemini. Откройте Cyclop.app и повторите попытку.";
 
 /* Вкладка Usage: сетка, когда все карточки выключены в настройках. */
 "No usage cards enabled — turn some on in Settings" = "Все карточки выключены — включите нужные в настройках";

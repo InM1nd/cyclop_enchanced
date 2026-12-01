@@ -3,7 +3,7 @@ import Foundation
 /// The brand cards on the Usage tab. Order here is render order, both in the
 /// grid and in the Settings toggle list.
 enum UsageProvider: String, CaseIterable, Identifiable {
-    case claude, codex, cursor, opencode
+    case claude, codex, cursor, opencode, gemini
 
     var id: String { rawValue }
 
@@ -15,6 +15,7 @@ enum UsageProvider: String, CaseIterable, Identifiable {
         case .codex: "Codex"
         case .cursor: "Cursor"
         case .opencode: "OpenCode"
+        case .gemini: "Gemini"
         }
     }
 
@@ -24,6 +25,7 @@ enum UsageProvider: String, CaseIterable, Identifiable {
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .cursor: "cursorarrow"
         case .opencode: "terminal"
+        case .gemini: "sparkles"
         }
     }
 }

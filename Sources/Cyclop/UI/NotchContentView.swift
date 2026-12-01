@@ -264,7 +264,10 @@ struct NotchContentView: View {
         case .teleprompter:
             TeleprompterPane(prompter: vm.teleprompter, wantsKeyboard: $vm.wantsKeyboard)
         case .credits:
-            CreditsPane(usage: vm.usage, codex: vm.codex, cursor: vm.cursor, opencode: vm.opencode, sessions: vm.sessions, providers: vm.usageProviders)
+            CreditsPane(
+                usage: vm.usage, codex: vm.codex, cursor: vm.cursor, opencode: vm.opencode,
+                gemini: vm.gemini, sessions: vm.sessions, providers: vm.usageProviders
+            )
         case .pomodoro:
             PomodoroPane(pomodoro: vm.pomodoro)
         case .memory:

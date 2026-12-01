@@ -35,7 +35,7 @@ that works is below.
 | **Translate** | Type on the left, the translation appears on the right — by itself, offline, using macOS's own facilities. English goes to Russian, Russian to English; the direction comes from the script the text is written in. macOS does not preinstall language packs, so the first time you have to download one: System Settings → General → Language & Region → "Translation Languages…" |
 | **Teleprompter** | A script that scrolls under the camera at a speed you set. The notch is the one place on the screen a teleprompter belongs: reading happens right beside the lens, so on the recording the eyes stay on the camera instead of travelling to a window below it. The panel holds itself open while the text is moving — reading a script means not touching the trackpad |
 | **Notes** | Scratch, on the right rail of icons: jot something down, come back, delete it or carry it off through the clipboard. Hovering lands with the caret ready; blank notes sweep themselves out. A note can become a todo list and back |
-| **Usage** | Live limits for Claude, Codex, Cursor and OpenCode. Cards you do not use can be turned off in Settings — three stay in one row, four become a 2×2 |
+| **Usage** | Limits for Claude, Codex, Cursor, OpenCode and Gemini. Each card can be hidden in Settings |
 | **Pomodoro** | Focus and break from the notch; the collapsed island carries the phase colour while a session is running |
 | **Memory** | The same pressure graph Activity Monitor draws (green / yellow / red), plus a list of caches that are safe to drop. The notch glows **only on red** — yellow on the graph is ordinary work, especially on 16 GB. An optional RAM-% glow sits in Settings, off by default |
 | **Colors** | An eyedropper; the value copies as HEX |
@@ -47,6 +47,14 @@ itself and goes straight to the shelf. The menu bar icon toggles the panel,
 opens Settings, starts the idle screen, hides contents, and quits. Tabs on the
 rails can be hidden from the full Settings window (Work / Call / Minimal
 presets).
+
+For Gemini, choose **Settings → Usage → Connect Gemini in Chrome…** in Cyclop.
+In `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**,
+and select the `GeminiUsageExtension` folder revealed in Finder. Sign in to
+Gemini with your Google AI account in that Chrome profile. The extension
+syncs the 5-hour and weekly Gemini app limits every two minutes while Chrome
+is running. Click the extension icon to sync immediately. Only percentages,
+reset times and sync status are sent to Cyclop.
 
 ## Requirements
 
