@@ -1,3 +1,4 @@
+import CyclopLogic
 import Foundation
 
 /// Codex has no standalone "check my quota" endpoint the way Claude does —
@@ -38,15 +39,44 @@ private struct CodexEventLine: Decodable {
     }
 }
 
+private struct CodexAuthFile: Decodable {
+    struct Tokens: Decodable {
+        let accessToken: String?
+        let accountId: String?
+    }
+    let tokens: Tokens?
+}
+
+private struct CodexResetCredit: Decodable {
+    let status: String?
+    let title: String?
+    let expiresAt: Date?
+}
+
+private struct CodexResetCreditsResponse: Decodable {
+    let availableCount: Int?
+    let credits: [CodexResetCredit]?
+}
+
+private enum CodexResetFetchOutcome {
+    case loaded(LimitResetSummary?)
+    case noCredentials
+    case failure
+}
+
 /// Reads the newest `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` file for
 /// its last `rate_limits` snapshot — no token, no network, just the log the
-/// Codex CLI already writes after every turn.
+/// Codex CLI already writes after every turn. Banked limit-reset credits live
+/// only on ChatGPT's backend, so they are fetched separately with the token
+/// Codex CLI already stored in `~/.codex/auth.json`.
 @MainActor
 final class CodexUsageStore: ObservableObject {
     @Published private(set) var snapshot: CodexRateLimits?
     /// When the snapshot's own event happened — the only honest freshness
     /// this can offer, since it is only ever as current as Codex's last turn.
     @Published private(set) var asOf: Date?
+    /// Banked rate-limit reset credits available on the signed-in Codex account.
+    @Published private(set) var limitResets: LimitResetSummary?
 
     private var lastFetch: Date?
     /// Long enough that switching tabs back and forth does not re-read
@@ -55,15 +85,79 @@ final class CodexUsageStore: ObservableObject {
 
     private static nonisolated let root = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: ".codex/sessions")
+    private static nonisolated let authURL = FileManager.default.homeDirectoryForCurrentUser
+        .appending(path: ".codex/auth.json")
 
     func reload(force: Bool = false) {
         if !force, let lastFetch, Date().timeIntervalSince(lastFetch) < Self.minRefetchInterval { return }
         lastFetch = Date()
         Task {
-            let result = await Self.loadLatest()
+            async let localResult = Self.loadLatest()
+            async let resetOutcome = Self.fetchLimitResets()
+
+            let result = await localResult
             self.snapshot = result?.snapshot
             self.asOf = result?.asOf
+
+            switch await resetOutcome {
+            case .loaded(let summary):
+                self.limitResets = summary
+            case .noCredentials:
+                self.limitResets = nil
+            case .failure:
+                // Offline or expired token: keep the last known resets rather
+                // than flashing the badge away on a transient error.
+                break
+            }
         }
+    }
+
+    private static nonisolated func readAuth() -> (accessToken: String, accountId: String?)? {
+        guard let data = try? Data(contentsOf: authURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let auth = try? decoder.decode(CodexAuthFile.self, from: data),
+              let token = auth.tokens?.accessToken, !token.isEmpty else { return nil }
+        return (token, auth.tokens?.accountId)
+    }
+
+    private static nonisolated func fetchLimitResets() async -> CodexResetFetchOutcome {
+        guard let auth = readAuth() else { return .noCredentials }
+        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!)
+        request.timeoutInterval = 5
+        request.setValue("Bearer \(auth.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("codex-cli", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let accountId = auth.accountId, !accountId.isEmpty {
+            request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return .failure }
+        if http.statusCode == 401 || http.statusCode == 403 { return .noCredentials }
+        guard http.statusCode == 200 else { return .failure }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            guard let date = LimitResetSummary.parseISO8601(string) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Bad date: \(string)")
+            }
+            return date
+        }
+        guard let parsed = try? decoder.decode(CodexResetCreditsResponse.self, from: data) else {
+            return .failure
+        }
+        let grants = (parsed.credits ?? []).compactMap { credit -> LimitResetGrant? in
+            if let status = credit.status, status.lowercased() != "available" { return nil }
+            return LimitResetGrant(
+                scope: LimitResetSummary.scopeForCodex(title: credit.title),
+                count: 1,
+                expiresAt: credit.expiresAt
+            )
+        }
+        return .loaded(LimitResetSummary.build(grants: grants, reportedAvailableCount: parsed.availableCount))
     }
 
     private static nonisolated func loadLatest() async -> (snapshot: CodexRateLimits, asOf: Date?)? {

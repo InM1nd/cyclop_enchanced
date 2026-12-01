@@ -179,6 +179,17 @@
 "resets any moment" = "resets any moment";
 "as of %@ ago" = "as of %@ ago";
 "as of just now" = "as of just now";
+"Available resets" = "Available resets";
+"Full reset (5h + 7d)" = "Full reset (5h + 7d)";
+"5-hour reset" = "5-hour reset";
+"Weekly reset" = "Weekly reset";
+"%@ reset" = "%@ reset";
+"1 reset expires in %@" = "1 reset expires in %@";
+"%d resets expiring · %@" = "%d resets expiring · %@";
+"until %@" = "until %@";
+"in %@" = "in %@";
+"%d limit reset available" = "%d limit reset available";
+"%d limit resets available" = "%d limit resets available";
 "Cursor Models" = "Cursor Models";
 "Other Models" = "Other Models";
 "Not signed in to Cursor" = "Not signed in to Cursor";

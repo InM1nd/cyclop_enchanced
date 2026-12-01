@@ -1,3 +1,4 @@
+import CyclopLogic
 import Foundation
 
 /// One rolling limit window — Claude Code tracks a five-hour and a seven-day
@@ -25,10 +26,51 @@ struct ClaudeExtraUsage: Decodable {
     private var scale: Double { pow(10, Double(decimalPlaces ?? 2)) }
 }
 
+/// Banked usage-limit reset grant returned inside `cedar_ember.grants`.
+struct ClaudeResetGrant: Decodable {
+    let label: String?
+    let resetsLeft: Int?
+    let endsAt: Date?
+    let clears: [String]?
+    let paused: Bool?
+}
+
+struct ClaudeCedarEmber: Decodable {
+    let eligible: Bool?
+    let grants: [ClaudeResetGrant]?
+}
+
 struct ClaudeUsageSnapshot: Decodable {
     let fiveHour: ClaudeUsageWindow
     let sevenDay: ClaudeUsageWindow
     let extraUsage: ClaudeExtraUsage?
+    let cedarEmber: ClaudeCedarEmber?
+
+    private enum CodingKeys: String, CodingKey {
+        case fiveHour, sevenDay, extraUsage, cedarEmber
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        fiveHour = try container.decode(ClaudeUsageWindow.self, forKey: .fiveHour)
+        sevenDay = try container.decode(ClaudeUsageWindow.self, forKey: .sevenDay)
+        extraUsage = try? container.decodeIfPresent(ClaudeExtraUsage.self, forKey: .extraUsage)
+        // Optional & fault-tolerant: a future schema change in `cedar_ember`
+        // must never break the core 5-hour / 7-day usage bars.
+        cedarEmber = try? container.decodeIfPresent(ClaudeCedarEmber.self, forKey: .cedarEmber)
+    }
+
+    func limitResets(now: Date = .now) -> LimitResetSummary? {
+        guard let cedarEmber, cedarEmber.eligible != false, let rawGrants = cedarEmber.grants else {
+            return nil
+        }
+        let grants = rawGrants.compactMap { grant -> LimitResetGrant? in
+            guard grant.paused != true, let left = grant.resetsLeft, left > 0 else { return nil }
+            let scope = LimitResetSummary.scopeForClaude(clears: grant.clears ?? [], label: grant.label)
+            return LimitResetGrant(scope: scope, count: left, expiresAt: grant.endsAt)
+        }
+        return LimitResetSummary.build(grants: grants, now: now)
+    }
 }
 
 /// Claude's own numbers, fetched the same way the Claude Code CLI's status
@@ -117,14 +159,30 @@ final class ClaudeUsageStore: ObservableObject {
         return json["accessToken"] as? String
     }
 
+    /// Matches Claude Code's own CLI identity so `?cedar_ember=1` returns
+    /// banked limit-reset grants instead of rejecting the surface.
+    private static let cliUserAgent: String = {
+        let fallback = "2.1.332"
+        let versionsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: ".local/share/claude/versions")
+        var best = fallback
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: versionsDir.path) {
+            for name in entries where AppVersion.isNewer(name, than: best) {
+                best = name
+            }
+        }
+        return "claude-cli/\(best) (external, cli)"
+    }()
+
     /// Same request the status line makes: zero LLM tokens spent, five
     /// seconds to answer or it is treated as unreachable.
     private static func fetchLive(token: String) async -> (ClaudeUsageSnapshot?, Int?) {
-        var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!)
         request.timeoutInterval = 5
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(cliUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse else { return (nil, nil) }
         guard http.statusCode == 200 else { return (nil, http.statusCode) }
@@ -133,9 +191,7 @@ final class ClaudeUsageStore: ObservableObject {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let string = try container.decode(String.self)
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            guard let date = formatter.date(from: string) else {
+            guard let date = LimitResetSummary.parseISO8601(string) else {
                 throw DecodingError.dataCorruptedError(in: container, debugDescription: "Bad date: \(string)")
             }
             return date

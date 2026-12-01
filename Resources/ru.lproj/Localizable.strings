@@ -163,6 +163,17 @@
 "resets any moment" = "сброс с минуты на минуту";
 "as of %@ ago" = "данные %@ назад";
 "as of just now" = "данные только что";
+"Available resets" = "Доступные сбросы";
+"Full reset (5h + 7d)" = "Полный сброс (5ч + 7д)";
+"5-hour reset" = "5-часовой сброс";
+"Weekly reset" = "Недельный сброс";
+"%@ reset" = "Сброс %@";
+"1 reset expires in %@" = "1 сброс сгорит через %@";
+"%d resets expiring · %@" = "Сгорают (%d) · через %@";
+"until %@" = "до %@";
+"in %@" = "через %@";
+"%d limit reset available" = "Доступен %d сброс лимита";
+"%d limit resets available" = "Доступно сбросов лимита: %d";
 "Cursor Models" = "Модели Cursor";
 "Other Models" = "Другие модели";
 "Not signed in to Cursor" = "Не авторизовано в Cursor";

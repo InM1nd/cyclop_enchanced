@@ -22,6 +22,8 @@ struct CreditsPane: View {
     /// pinned to whichever one actually needs the most room, and they all
     /// end up the same size regardless of which has more lines.
     @State private var cardHeight: CGFloat?
+    /// Provider whose in-card limit-reset details panel is currently open.
+    @State private var expandedResets: UsageProvider?
 
     private var enabledProviders: [UsageProvider] { providers.enabled }
 
@@ -85,17 +87,27 @@ struct CreditsPane: View {
 
     @ViewBuilder
     private var claudeContent: some View {
-        brand("CLAUDE", running: sessions.claudeCount)
-        if let snapshot = usage.snapshot {
-            row(title: localized("5-hour window"), percent: snapshot.fiveHour.utilization, resetsAt: snapshot.fiveHour.resetsAt)
-            row(title: localized("7-day window"), percent: snapshot.sevenDay.utilization, resetsAt: snapshot.sevenDay.resetsAt)
-            if let extra = snapshot.extraUsage, extra.isEnabled {
-                extraRow(extra)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let resets = usage.snapshot?.limitResets(now: context.date)
+            VStack(alignment: .leading, spacing: 6) {
+                brand("CLAUDE", running: sessions.claudeCount, resets: resets, provider: .claude, now: context.date)
+                cardBody(provider: .claude, resets: resets, now: context.date) {
+                    if let snapshot = usage.snapshot {
+                        row(title: localized("5-hour window"), percent: snapshot.fiveHour.utilization, resetsAt: snapshot.fiveHour.resetsAt)
+                        row(title: localized("7-day window"), percent: snapshot.sevenDay.utilization, resetsAt: snapshot.sevenDay.resetsAt)
+                        if let extra = snapshot.extraUsage, extra.isEnabled {
+                            extraRow(extra)
+                        }
+                        if let resets, let urgent = resets.expiringSoon(now: context.date) {
+                            expiryBanner(urgent: urgent, provider: .claude, now: context.date)
+                        }
+                    } else if usage.noCredentials {
+                        caption(localized("Not signed in to Claude"))
+                    } else {
+                        caption(localized("Can't reach Claude"))
+                    }
+                }
             }
-        } else if usage.noCredentials {
-            caption(localized("Not signed in to Claude"))
-        } else {
-            caption(localized("Can't reach Claude"))
         }
     }
 
@@ -122,32 +134,44 @@ struct CreditsPane: View {
 
     @ViewBuilder
     private var codexContent: some View {
-        brand("CODEX", running: sessions.codexCount)
-        if let rateLimits = codex.snapshot {
-            if let primary = rateLimits.primary {
-                row(title: windowLabel(minutes: primary.windowMinutes), percent: primary.currentPercent, resetsAt: primary.currentResetDate)
-            }
-            if let secondary = rateLimits.secondary {
-                row(title: windowLabel(minutes: secondary.windowMinutes), percent: secondary.currentPercent, resetsAt: secondary.currentResetDate)
-            }
-            if let credits = rateLimits.credits, credits.hasCredits, let balance = credits.balance {
-                HStack(spacing: 4) {
-                    Text(localized("Extra usage"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.secondary)
-                    Spacer(minLength: 4)
-                    Text(CodexCreditBalance.formatted(balance, locale: Locale(identifier: appLanguage)))
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundStyle(Theme.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let resets = codex.limitResets?.active(at: context.date)
+            VStack(alignment: .leading, spacing: 6) {
+                brand("CODEX", running: sessions.codexCount, resets: resets, provider: .codex, now: context.date)
+                cardBody(provider: .codex, resets: resets, now: context.date) {
+                    if let rateLimits = codex.snapshot {
+                        if let primary = rateLimits.primary {
+                            row(title: windowLabel(minutes: primary.windowMinutes), percent: primary.currentPercent, resetsAt: primary.currentResetDate)
+                        }
+                        if let secondary = rateLimits.secondary {
+                            row(title: windowLabel(minutes: secondary.windowMinutes), percent: secondary.currentPercent, resetsAt: secondary.currentResetDate)
+                        }
+                        if let credits = rateLimits.credits, credits.hasCredits, let balance = credits.balance {
+                            HStack(spacing: 4) {
+                                Text(localized("Extra usage"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                Spacer(minLength: 4)
+                                Text(CodexCreditBalance.formatted(balance, locale: Locale(identifier: appLanguage)))
+                                    .font(.system(size: 9).monospacedDigit())
+                                    .foregroundStyle(Theme.tertiary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                        }
+                        if let resets, let urgent = resets.expiringSoon(now: context.date) {
+                            expiryBanner(urgent: urgent, provider: .codex, now: context.date)
+                        } else if let asOf = codex.asOf {
+                            caption(Self.asOfLabel(for: asOf, now: context.date))
+                        }
+                    } else {
+                        caption(localized("No Codex sessions found yet"))
+                        if let resets, let urgent = resets.expiringSoon(now: context.date) {
+                            expiryBanner(urgent: urgent, provider: .codex, now: context.date)
+                        }
+                    }
                 }
             }
-            if let asOf = codex.asOf {
-                caption(Self.asOfLabel(for: asOf))
-            }
-        } else {
-            caption(localized("No Codex sessions found yet"))
         }
     }
 
@@ -232,8 +256,15 @@ struct CreditsPane: View {
 
     /// A dot for whether the CLI is running right now, and how many —
     /// separate from the quota above it, since one changes by the minute and
-    /// the other by the session.
-    private func brand(_ name: String, running: Int? = nil) -> some View {
+    /// the other by the session. Providers with banked limit resets also carry
+    /// a compact clickable badge on the trailing edge.
+    private func brand(
+        _ name: String,
+        running: Int? = nil,
+        resets: LimitResetSummary? = nil,
+        provider: UsageProvider? = nil,
+        now: Date = .now
+    ) -> some View {
         HStack(spacing: 5) {
             Text(name)
                 .font(.system(size: 10, weight: .semibold))
@@ -249,7 +280,155 @@ struct CreditsPane: View {
                         .foregroundStyle(Theme.secondary)
                 }
             }
+            Spacer(minLength: 4)
+            if let resets, let provider {
+                resetBadge(resets, provider: provider, now: now)
+            }
         }
+    }
+
+    private func resetBadge(_ resets: LimitResetSummary, provider: UsageProvider, now: Date) -> some View {
+        let isUrgent = resets.expiringSoon(now: now) != nil
+        let isExpanded = expandedResets == provider
+        return Button {
+            withAnimation(Theme.contentAnimation) {
+                expandedResets = isExpanded ? nil : provider
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: isExpanded ? "xmark" : "arrow.counterclockwise")
+                    .font(.system(size: isExpanded ? 7.5 : 8.5, weight: .semibold))
+                Text("\(resets.totalCount)")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(isUrgent ? Color.yellow : Color.white.opacity(isExpanded ? 0.95 : 0.82))
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2)
+            .background(
+                Capsule().fill(
+                    isUrgent
+                        ? Color.yellow.opacity(isExpanded ? 0.24 : 0.16)
+                        : Color.white.opacity(isExpanded ? 0.18 : 0.10)
+                )
+            )
+            .overlay(
+                Capsule().stroke(
+                    isUrgent
+                        ? Color.yellow.opacity(0.34)
+                        : Color.white.opacity(isExpanded ? 0.24 : 0),
+                    lineWidth: 0.75
+                )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(Self.resetTooltip(for: resets, now: now))
+    }
+
+    /// Crossfades between the provider's normal usage bars and the in-card
+    /// reset breakdown without changing the card's measured height or opening
+    /// an external NSPopover that could trip `PointerWatcher`'s hover bounds.
+    @ViewBuilder
+    private func cardBody<Content: View>(
+        provider: UsageProvider,
+        resets: LimitResetSummary?,
+        now: Date,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isExpanded = expandedResets == provider && resets != nil
+        VStack(alignment: .leading, spacing: 6) {
+            content()
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .opacity(isExpanded ? 0 : 1)
+        .allowsHitTesting(!isExpanded)
+        .overlay(alignment: .topLeading) {
+            if let resets, isExpanded {
+                resetDetails(resets, now: now)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func resetDetails(_ resets: LimitResetSummary, now: Date) -> some View {
+        let grouped = resets.groupedGrants()
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(localized("Available resets").uppercased())
+                .font(.system(size: 8.5, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.tertiary)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 4.5) {
+                    if grouped.isEmpty {
+                        resetGrantRow(
+                            title: Self.grantTitle(LimitResetGrant(scope: .full, count: resets.totalCount, expiresAt: nil)),
+                            expiresAt: nil,
+                            now: now
+                        )
+                    } else {
+                        ForEach(Array(grouped.enumerated()), id: \.offset) { _, grant in
+                            resetGrantRow(
+                                title: Self.grantTitle(grant),
+                                expiresAt: grant.expiresAt,
+                                now: now
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(Theme.contentAnimation) { expandedResets = nil }
+        }
+    }
+
+    private func resetGrantRow(title: String, expiresAt: Date?, now: Date) -> some View {
+        let urgent = expiresAt.map { $0 > now && $0.timeIntervalSince(now) <= 24 * 3600 } ?? false
+        return HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if let expiresAt {
+                Text(Self.expiryLabel(for: expiresAt, now: now, urgent: urgent))
+                    .font(.system(size: 9.5, weight: urgent ? .semibold : .regular).monospacedDigit())
+                    .foregroundStyle(urgent ? Color.yellow : Theme.tertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func expiryBanner(urgent: (count: Int, earliest: Date), provider: UsageProvider, now: Date) -> some View {
+        Button {
+            withAnimation(Theme.contentAnimation) {
+                expandedResets = expandedResets == provider ? nil : provider
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 8))
+                Text(Self.urgentBannerLabel(count: urgent.count, earliest: urgent.earliest, now: now))
+                    .font(.system(size: 8.5, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(Color.yellow)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.yellow.opacity(0.11))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func caption(_ text: String) -> some View {
@@ -380,5 +559,59 @@ struct CreditsPane: View {
             return localized("as of just now")
         }
         return localized("as of %@ ago", span)
+    }
+
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: appLanguage)
+        formatter.setLocalizedDateFormatFromTemplate("d MMM")
+        return formatter
+    }()
+
+    private static func grantTitle(_ grant: LimitResetGrant) -> String {
+        let base: String
+        switch grant.scope {
+        case .full:
+            base = localized("Full reset (5h + 7d)")
+        case .session:
+            base = localized("5-hour reset")
+        case .weekly:
+            base = localized("Weekly reset")
+        case .named(let name):
+            base = localized("%@ reset", name)
+        }
+        return grant.count > 1 ? "\(base) ×\(grant.count)" : base
+    }
+
+    private static func expiryLabel(for date: Date, now: Date, urgent: Bool) -> String {
+        if urgent {
+            let interval = max(date.timeIntervalSince(now), 60)
+            if let span = elapsedFormatter.string(from: interval) {
+                return localized("in %@", span)
+            }
+        }
+        return localized("until %@", shortDateFormatter.string(from: date))
+    }
+
+    private static func urgentBannerLabel(count: Int, earliest: Date, now: Date) -> String {
+        let interval = max(earliest.timeIntervalSince(now), 60)
+        let span = elapsedFormatter.string(from: interval) ?? localized("any moment")
+        if count == 1 {
+            return localized("1 reset expires in %@", span)
+        }
+        return localized("%d resets expiring · %@", count, span)
+    }
+
+    private static func resetTooltip(for resets: LimitResetSummary, now: Date) -> String {
+        let header = resets.totalCount == 1
+            ? localized("%d limit reset available", resets.totalCount)
+            : localized("%d limit resets available", resets.totalCount)
+        let lines = resets.groupedGrants().map { grant -> String in
+            let title = grantTitle(grant)
+            guard let expiresAt = grant.expiresAt else { return title }
+            let urgent = expiresAt > now && expiresAt.timeIntervalSince(now) <= 24 * 3600
+            return "\(title) — \(expiryLabel(for: expiresAt, now: now, urgent: urgent))"
+        }
+        return lines.isEmpty ? header : ([header] + lines).joined(separator: "\n")
     }
 }

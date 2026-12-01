@@ -90,6 +90,70 @@ enum CyclopLogicCheck {
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")
 
+        // Limit reset parsing, grouping & urgency
+        expect(LimitResetSummary.parseISO8601("2026-12-01T16:00:00.021724+00:00") != nil, "ISO8601 fractional date parses")
+        expect(LimitResetSummary.parseISO8601("2026-12-10T22:00:00+00:00") != nil, "ISO8601 plain date parses")
+        expect(
+            LimitResetSummary.scopeForClaude(
+                clears: ["five_hour", "seven_day", "seven_day_overage_included"],
+                label: "One full limit reset (November 2026)"
+            ) == .full,
+            "Claude full reset scope"
+        )
+        expect(
+            LimitResetSummary.scopeForClaude(
+                clears: ["five_hour", "seven_day_overage_included"],
+                label: "New model launch: one more Fable reset at 6 months' tenure"
+            ) == .named("Fable"),
+            "Claude named model reset scope"
+        )
+        expect(
+            LimitResetSummary.scopeForCodex(title: "Full reset (Weekly + 5 hr)") == .full,
+            "Codex full reset scope"
+        )
+
+        let now = Date(timeIntervalSince1970: 1_796_130_000)
+        let in7h = now.addingTimeInterval(7 * 3600)
+        let in10d = now.addingTimeInterval(10 * 86_400)
+        let past = now.addingTimeInterval(-60)
+        let utcCal: Calendar = {
+            var c = Calendar(identifier: .gregorian)
+            c.timeZone = TimeZone(secondsFromGMT: 0)!
+            return c
+        }()
+
+        let summary = LimitResetSummary.build(
+            grants: [
+                LimitResetGrant(scope: .named("Fable"), count: 1, expiresAt: in10d),
+                LimitResetGrant(scope: .full, count: 1, expiresAt: in7h),
+                LimitResetGrant(scope: .named("Fable"), count: 1, expiresAt: in10d.addingTimeInterval(600)),
+                LimitResetGrant(scope: .full, count: 1, expiresAt: past),
+            ],
+            now: now
+        )
+        expect(summary?.totalCount == 3, "expired grants dropped from total")
+        expect(summary?.earliestExpiry == in7h, "grants sorted soonest-first")
+        let urgent = summary?.expiringSoon(now: now)
+        expect(urgent?.count == 1 && urgent?.earliest == in7h, "urgent expiry within 24h detected")
+        let grouped = summary?.groupedGrants(calendar: utcCal) ?? []
+        expect(
+            grouped.count == 2 && grouped[0].scope == .full && grouped[0].count == 1
+                && grouped[1].scope == .named("Fable") && grouped[1].count == 2,
+            "same-day same-scope grants grouped"
+        )
+        expect(
+            LimitResetSummary.build(grants: [], reportedAvailableCount: 2, now: now)?.totalCount == 2,
+            "reported available_count fallback preserved"
+        )
+        expect(
+            LimitResetSummary.build(grants: [], reportedAvailableCount: 0, now: now) == nil,
+            "zero available resets returns nil"
+        )
+        expect(
+            summary?.active(at: in7h.addingTimeInterval(60))?.totalCount == 2,
+            "active(at:) drops newly expired grant"
+        )
+
         if failed > 0 {
             FileHandle.standardError.write(Data("\(failed) checks failed\n".utf8))
             exit(1)
