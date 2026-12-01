@@ -142,7 +142,7 @@ final class NotchViewModel: ObservableObject {
     let codex = CodexUsageStore()
     let cursor = CursorUsageStore()
     let opencode = OpenCodeUsageStore()
-    let gemini = GeminiUsageStore()
+    let antigravity = AntigravityUsageStore()
     let sessions = ProcessMonitorStore()
     let usageProviders = UsageProviderSettings()
     let modules = TabModules()
@@ -296,7 +296,7 @@ final class NotchViewModel: ObservableObject {
         cursor.reload(force: force)
         codex.reload(force: force)
         opencode.reload()
-        if usageProviders.isEnabled(.gemini) { gemini.reload() }
+        if usageProviders.isEnabled(.antigravity) { antigravity.reload(force: force) }
     }
 
     private func holdPreview(_ rim: CollapsedRim, seconds: TimeInterval) {

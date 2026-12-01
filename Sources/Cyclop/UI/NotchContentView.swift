@@ -266,7 +266,7 @@ struct NotchContentView: View {
         case .credits:
             CreditsPane(
                 usage: vm.usage, codex: vm.codex, cursor: vm.cursor, opencode: vm.opencode,
-                gemini: vm.gemini, sessions: vm.sessions, providers: vm.usageProviders
+                antigravity: vm.antigravity, sessions: vm.sessions, providers: vm.usageProviders
             )
         case .pomodoro:
             PomodoroPane(pomodoro: vm.pomodoro)

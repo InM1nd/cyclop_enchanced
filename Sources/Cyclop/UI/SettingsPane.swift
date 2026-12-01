@@ -24,7 +24,6 @@ struct SettingsPane: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var saveClipboardImages = NotchViewModel.saveClipboardImagesEnabled
     @State private var screenshotUsage: (files: Int, bytes: Int64) = (0, 0)
-    @State private var geminiSetupFailed = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -53,25 +52,6 @@ struct SettingsPane: View {
                                 set: { usageProviders.setEnabled(provider, $0) }
                             )
                         )
-                    }
-                    if usageProviders.isEnabled(.gemini) {
-                        actionRow(symbol: "puzzlepiece.extension", title: localized("Connect Gemini in Chrome…")) {
-                            do {
-                                let folder = try GeminiUsageBridge.installForChrome()
-                                NSWorkspace.shared.activateFileViewerSelecting([folder])
-                                geminiSetupFailed = false
-                            } catch {
-                                geminiSetupFailed = true
-                            }
-                        }
-                        Text(localized(geminiSetupFailed
-                            ? "Could not prepare the Gemini extension. Open the bundled Cyclop app and try again."
-                            : "In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile."))
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 4)
                     }
                 }
 

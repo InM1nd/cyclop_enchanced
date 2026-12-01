@@ -190,12 +190,11 @@
 "Cost" = "Стоимость";
 "No OpenCode sessions found yet" = "Пока нет сессий OpenCode";
 
-"Connect Gemini in Settings" = "Подключите Gemini в настройках";
-"Connect Gemini in Chrome…" = "Подключить Gemini в Chrome…";
-"Sign in to Gemini in Chrome" = "Войдите в Gemini в Chrome";
-"Gemini limits unavailable" = "Лимиты Gemini недоступны";
-"In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile." = "Откройте chrome://extensions, включите режим разработчика и выберите папку GeminiUsageExtension через «Загрузить распакованное расширение». Войдите в Gemini в этом профиле Chrome.";
-"Could not prepare the Gemini extension. Open the bundled Cyclop app and try again." = "Не удалось подготовить расширение Gemini. Откройте Cyclop.app и повторите попытку.";
+"Checking Antigravity limits…" = "Проверяем лимиты Antigravity…";
+"Open the Antigravity app to see limits" = "Откройте Antigravity, чтобы увидеть лимиты";
+"Antigravity limits unavailable" = "Лимиты Antigravity недоступны";
+"5h" = "5 ч";
+"7d" = "7 дн.";
 
 /* Вкладка Usage: сетка, когда все карточки выключены в настройках. */
 "No usage cards enabled — turn some on in Settings" = "Все карточки выключены — включите нужные в настройках";

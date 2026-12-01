@@ -206,12 +206,11 @@
 "Cost" = "Cost";
 "No OpenCode sessions found yet" = "No OpenCode sessions found yet";
 
-"Connect Gemini in Settings" = "Connect Gemini in Settings";
-"Connect Gemini in Chrome…" = "Connect Gemini in Chrome…";
-"Sign in to Gemini in Chrome" = "Sign in to Gemini in Chrome";
-"Gemini limits unavailable" = "Gemini limits unavailable";
-"In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile." = "In chrome://extensions, turn on Developer mode and use Load unpacked to select GeminiUsageExtension. Sign in to Gemini in that Chrome profile.";
-"Could not prepare the Gemini extension. Open the bundled Cyclop app and try again." = "Could not prepare the Gemini extension. Open the bundled Cyclop app and try again.";
+"Checking Antigravity limits…" = "Checking Antigravity limits…";
+"Open the Antigravity app to see limits" = "Open the Antigravity app to see limits";
+"Antigravity limits unavailable" = "Antigravity limits unavailable";
+"5h" = "5h";
+"7d" = "7d";
 
 /* Usage tab: grid shown when every card has been turned off in Settings. */
 "No usage cards enabled — turn some on in Settings" = "No usage cards enabled — turn some on in Settings";

@@ -86,6 +86,28 @@ enum CyclopLogicCheck {
         expect(CodexCreditBalance.formatted("0", locale: english) == "0.00", "Codex zero balance")
         expect(CodexCreditBalance.formatted("Unlimited", locale: english) == "Unlimited", "Codex text balance is preserved")
 
+        let antigravityResponse = #"""
+        {"response":{"groups":[
+          {"displayName":"Gemini Models","buckets":[
+            {"window":"weekly","remainingFraction":0.75},
+            {"window":"5h","remainingFraction":0,"resetTime":"2026-12-01T16:47:35.123Z"}
+          ]},
+          {"displayName":"Claude and GPT models","buckets":[
+            {"window":"weekly","remainingFraction":1},
+            {"window":"5h"}
+          ]},
+          {"displayName":"Empty group","buckets":[{"window":"5h","remainingFraction":1.5}]}
+        ]}}
+        """#
+        let antigravity = try? JSONDecoder().decode(AntigravityQuota.self, from: Data(antigravityResponse.utf8))
+        let antigravityGroups = antigravity?.groups ?? []
+        expect(antigravityGroups.map(\.displayName) == ["Gemini Models", "Claude and GPT models"], "Antigravity keeps model groups with valid quotas")
+        let geminiWindows = antigravityGroups.first?.windows ?? []
+        expect(geminiWindows.map(\.period) == [.fiveHours, .weekly], "Antigravity orders five-hour before weekly")
+        expect(geminiWindows.compactMap(\.usedPercent) == [100, 25], "Antigravity converts remaining fraction to used percent")
+        expect(geminiWindows.first?.resetsAt != nil && geminiWindows.last?.resetsAt == nil, "Antigravity preserves real reset timestamps")
+        expect(antigravityGroups.last?.windows.compactMap(\.usedPercent) == [0], "Antigravity skips absent fractions and preserves a full quota")
+
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")

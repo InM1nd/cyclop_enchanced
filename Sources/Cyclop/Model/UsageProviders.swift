@@ -3,7 +3,7 @@ import Foundation
 /// The brand cards on the Usage tab. Order here is render order, both in the
 /// grid and in the Settings toggle list.
 enum UsageProvider: String, CaseIterable, Identifiable {
-    case claude, codex, cursor, opencode, gemini
+    case claude, codex, cursor, opencode, antigravity
 
     var id: String { rawValue }
 
@@ -15,7 +15,7 @@ enum UsageProvider: String, CaseIterable, Identifiable {
         case .codex: "Codex"
         case .cursor: "Cursor"
         case .opencode: "OpenCode"
-        case .gemini: "Gemini"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -25,7 +25,7 @@ enum UsageProvider: String, CaseIterable, Identifiable {
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .cursor: "cursorarrow"
         case .opencode: "terminal"
-        case .gemini: "sparkles"
+        case .antigravity: "sparkles"
         }
     }
 }
@@ -46,6 +46,10 @@ final class UsageProviderSettings: ObservableObject {
     init() {
         let stored = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
         disabled = Set(stored)
+        if disabled.remove("gemini") != nil {
+            disabled.insert(UsageProvider.antigravity.rawValue)
+            UserDefaults.standard.set(Array(disabled).sorted(), forKey: Self.key)
+        }
     }
 
     func isEnabled(_ provider: UsageProvider) -> Bool {

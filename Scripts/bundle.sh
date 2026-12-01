@@ -66,7 +66,7 @@ for lproj in "$ROOT"/Resources/*.lproj; do
     echo "    $(basename "$lproj")"
 done
 
-cp -R "$ROOT/Resources/GeminiUsageExtension" "$ROOT/Resources/IdleScreens" "$APP/Contents/Resources/"
+cp -R "$ROOT/Resources/IdleScreens" "$APP/Contents/Resources/"
 
 # Now Playing helper. Built here rather than by SwiftPM because it is not linked
 # into the app: it is loaded into /usr/bin/perl at runtime. See helper.m.

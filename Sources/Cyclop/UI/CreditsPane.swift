@@ -13,7 +13,7 @@ struct CreditsPane: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var cursor: CursorUsageStore
     @ObservedObject var opencode: OpenCodeUsageStore
-    @ObservedObject var gemini: GeminiUsageStore
+    @ObservedObject var antigravity: AntigravityUsageStore
     @ObservedObject var sessions: ProcessMonitorStore
     @ObservedObject var providers: UsageProviderSettings
 
@@ -48,8 +48,17 @@ struct CreditsPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(RowHeightKey.self) { cardHeight = $0 }
-        .onReceive(DistributedNotificationCenter.default().publisher(for: GeminiUsageBridge.didSync)) { _ in
-            if providers.isEnabled(.gemini) { gemini.reload() }
+        .task(id: providers.isEnabled(.antigravity)) {
+            guard providers.isEnabled(.antigravity) else { return }
+            antigravity.reload(force: true)
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch {
+                    return
+                }
+                antigravity.reload()
+            }
         }
     }
 
@@ -60,7 +69,7 @@ struct CreditsPane: View {
         case .codex: codexContent
         case .cursor: cursorContent
         case .opencode: opencodeContent
-        case .gemini: geminiContent
+        case .antigravity: antigravityContent
         }
     }
 
@@ -223,33 +232,71 @@ struct CreditsPane: View {
         }
     }
 
-    // MARK: - Gemini
+    // MARK: - Antigravity
 
     @ViewBuilder
-    private var geminiContent: some View {
-        brand("GEMINI", running: sessions.geminiCount)
-        switch gemini.snapshot?.report.status {
-        case .ready:
-            if let snapshot = gemini.snapshot {
+    private var antigravityContent: some View {
+        brand("ANTIGRAVITY")
+        Group {
+            switch antigravity.status {
+            case .loading:
+                caption(localized("Checking Antigravity limits…"))
+            case .notRunning:
+                caption(localized("Open the Antigravity app to see limits"))
+            case .unavailable:
+                caption(localized("Antigravity limits unavailable"))
+            case .ready(let quota):
                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let window = snapshot.report.fiveHour {
-                            row(title: localized("5-hour window"), percent: window.usedPercent, resetsAt: window.upcomingReset(after: context.date))
+                    let groups = quota.groups
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(groups.indices, id: \.self) { index in
+                                let group = groups[index]
+                                Text(group.displayName)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                                    .help(group.displayName)
+                                HStack(alignment: .top, spacing: 8) {
+                                    ForEach(group.windows, id: \.period) { window in
+                                        antigravityWindow(window, now: context.date)
+                                    }
+                                }
+                            }
                         }
-                        if let window = snapshot.report.weekly {
-                            row(title: localized("Weekly window"), percent: window.usedPercent, resetsAt: window.upcomingReset(after: context.date))
-                        }
-                        caption(Self.asOfLabel(for: snapshot.syncedAt, now: context.date))
                     }
+                    .frame(maxHeight: 116)
                 }
             }
-        case .signedOut:
-            caption(localized("Sign in to Gemini in Chrome"))
-        case .unavailable:
-            caption(localized("Gemini limits unavailable"))
-        case nil:
-            caption(localized("Connect Gemini in Settings"))
         }
+    }
+
+    private func antigravityWindow(_ window: AntigravityQuota.Window, now: Date) -> some View {
+        let isWeekly = window.period == .weekly
+        let utilization = window.usedPercent
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 3) {
+                Text(isWeekly ? localized("7d") : localized("5h"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.secondary)
+                    .accessibilityLabel(isWeekly ? localized("Weekly window") : localized("5-hour window"))
+                Spacer(minLength: 2)
+                Text(percent(utilization))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(color(for: utilization))
+            }
+            bar(utilization)
+            if let reset = window.resetsAt {
+                let interval = max(0, reset.timeIntervalSince(now))
+                Text(Self.elapsedFormatter.string(from: interval) ?? "—")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(Theme.tertiary)
+                    .help(Self.resetLabel(for: reset))
+                    .accessibilityLabel(Self.resetLabel(for: reset))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Shared row
