@@ -7,11 +7,12 @@ import Foundation
 /// ACP) runs Gemini too and counts as Gemini; the desktop app's executable
 /// is `Antigravity` and is not an agent session.
 ///
-/// ChatGPT's desktop app happens to bundle its own binary also named
-/// `codex` (an internal codename, unrelated to the Codex CLI), so a codex
-/// match is only counted outside `ChatGPT.app`. Claude.app and Cursor.app's
-/// own processes report their full framework paths rather than a bare
-/// executable name, so they never collide with the CLIs in the first place.
+/// Claude.app runs its Claude Code sessions as the same `claude` binary, so
+/// those count like any other. ChatGPT.app runs Codex as one `codex
+/// app-server` for every thread (plus helpers such as `exec-server`), so a
+/// codex process inside an app bundle counts the rollout files it holds
+/// open — one per loaded thread — rather than itself. A standalone codex
+/// process counts at least once, as before.
 @MainActor
 final class ProcessMonitorStore: ObservableObject {
     @Published private(set) var claudeCount = 0
@@ -70,7 +71,9 @@ final class ProcessMonitorStore: ObservableObject {
                 let path = String(columns[1])
                 switch (path as NSString).lastPathComponent {
                 case "claude": counts.claude += 1
-                case "codex" where !path.contains("ChatGPT.app"): counts.codex += 1
+                case "codex":
+                    let threads = openCodexThreads(pid: pid)
+                    counts.codex += path.contains(".app/") ? threads : max(threads, 1)
                 case "cursor-agent": counts.cursor += 1
                 case "opencode": counts.opencode += 1
                 case "gemini", "antigravity": counts.gemini += 1
@@ -80,6 +83,26 @@ final class ProcessMonitorStore: ObservableObject {
             }
             return counts
         }.value
+    }
+
+    /// Codex keeps each loaded thread's `rollout-*.jsonl` open while it runs.
+    private static nonisolated func openCodexThreads(pid: Int32) -> Int {
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return 0 }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride)
+        let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, bytes)
+        guard used > 0 else { return 0 }
+        var paths = Set<String>()
+        for fd in fds.prefix(Int(used) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { continue }
+            let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let name = (path as NSString).lastPathComponent
+            if name.hasPrefix("rollout-"), name.hasSuffix(".jsonl") { paths.insert(path) }
+        }
+        return paths.count
     }
 
     /// Read argv[1] for Node's npm launchers. KERN_PROCARGS2 preserves spaces
