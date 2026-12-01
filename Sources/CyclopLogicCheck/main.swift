@@ -108,6 +108,35 @@ enum CyclopLogicCheck {
         expect(geminiWindows.first?.resetsAt != nil && geminiWindows.last?.resetsAt == nil, "Antigravity preserves real reset timestamps")
         expect(antigravityGroups.last?.windows.compactMap(\.usedPercent) == [0], "Antigravity skips absent fractions and preserves a full quota")
 
+        // Google's own endpoint: top-level groups, and it can omit Gemini.
+        let cloudResponse = #"{"groups":[{"displayName":"Claude and GPT models","buckets":[{"window":"5h","remainingFraction":0.5}]}]}"#
+        let cloud = try? JSONDecoder().decode(AntigravityQuota.self, from: Data(cloudResponse.utf8))
+        let firstSeen = Date(timeIntervalSince1970: 1_800_000_000)
+        let remembered = antigravity?.merged(over: nil, at: firstSeen)
+        let roundTrip = (try? JSONEncoder().encode(remembered)).flatMap { try? JSONDecoder().decode(AntigravityQuota.self, from: $0) }
+        let later = firstSeen.addingTimeInterval(3600)
+        let merged = cloud?.merged(over: roundTrip, at: later)
+        expect(merged?.groups.map(\.displayName) == ["Gemini Models", "Claude and GPT models"], "Antigravity keeps remembered groups in their order")
+        expect(merged?.groups.first?.updatedAt == firstSeen && merged?.groups.last?.updatedAt == later, "Antigravity stamps live groups only")
+        expect(merged?.groups.last?.windows.compactMap(\.usedPercent) == [50], "Antigravity prefers the live group")
+        let afterReset = geminiWindows.first?.resetsAt?.addingTimeInterval(1) ?? .distantFuture
+        expect(geminiWindows.first?.usedPercent(at: afterReset) == 0, "Antigravity treats a passed reset as fresh")
+        let stale = cloud?.merged(over: roundTrip, at: firstSeen.addingTimeInterval(9 * 86_400))
+        expect(stale?.groups.map(\.displayName) == ["Claude and GPT models"], "Antigravity forgets groups older than a week")
+
+        // Stored token: outer{1: key, 2: {1: base64(inner{1: access, 2: "Bearer", 3: refresh})}}
+        func field(_ number: UInt8, _ payload: [UInt8]) -> [UInt8] { [number << 3 | 2, UInt8(payload.count)] + payload }
+        let inner = field(1, Array("ya29.access".utf8)) + field(2, Array("Bearer".utf8)) + field(3, Array("1//refresh-Token_x".utf8)) + [4 << 3, 7]
+        let wrapped = field(1, field(1, Array("oauthTokenInfoSentinelKey".utf8)) + field(2, field(1, Array(Data(inner).base64EncodedString().utf8))))
+        expect(AntigravityCredentials.refreshToken(inStoredValue: Data(wrapped).base64EncodedString()) == "1//refresh-Token_x", "Antigravity refresh token found through nested base64")
+        expect(AntigravityCredentials.refreshToken(inStoredValue: "not base64!") == nil, "Antigravity token parse rejects junk")
+
+        let fakeSecret = "GOCSPX-" + String(repeating: "aB3_", count: 7)
+        let binary = Data("\u{0}junk123456-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.comtail\(fakeSecret)NEXTSTRING-x.apps.googleusercontent.com".utf8)
+        let clients = AntigravityCredentials.oauthClients(in: binary)
+        expect(clients.ids == ["123456-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"], "Antigravity client ID scan stops at non-ID bytes")
+        expect(clients.secrets == [fakeSecret], "Antigravity secret scan takes exactly 35 characters")
+
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")

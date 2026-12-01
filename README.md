@@ -48,10 +48,14 @@ opens Settings, starts the idle screen, hides contents, and quits. Tabs on the
 rails can be hidden from the full Settings window (Work / Call / Minimal
 presets).
 
-Open the **Antigravity** desktop app and sign in to see its quotas in
-Cyclop’s **Usage** tab. The card reads the 5-hour and weekly limits directly
-from Antigravity on your Mac and shows the percentage used for each model
-group. If you previously installed **Cyclop Gemini Usage**, remove it from
+Sign in to the **Antigravity** desktop app once to see its quotas in
+Cyclop’s **Usage** tab: the 5-hour and weekly limits, as percentage used, for
+each model group. While Antigravity is open the numbers come from the app
+itself. When it is closed, Cyclop asks Google directly — while the Usage tab is
+open, at most every five minutes — with the sign-in Antigravity keeps on your
+Mac. Google’s answer can leave out the
+Gemini group, so Cyclop shows the last numbers it saw, with their age. If you
+previously installed **Cyclop Gemini Usage**, remove it from
 `chrome://extensions`.
 
 ## Requirements

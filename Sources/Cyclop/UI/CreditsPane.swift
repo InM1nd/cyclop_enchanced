@@ -241,8 +241,8 @@ struct CreditsPane: View {
             switch antigravity.status {
             case .loading:
                 caption(localized("Checking Antigravity limits…"))
-            case .notRunning:
-                caption(localized("Open the Antigravity app to see limits"))
+            case .notSignedIn:
+                caption(localized("Sign in to Antigravity to see limits"))
             case .unavailable:
                 caption(localized("Antigravity limits unavailable"))
             case .ready(let quota):
@@ -252,11 +252,20 @@ struct CreditsPane: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(groups.indices, id: \.self) { index in
                                 let group = groups[index]
-                                Text(group.displayName)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Theme.secondary)
-                                    .lineLimit(1)
-                                    .help(group.displayName)
+                                HStack(spacing: 4) {
+                                    Text(group.displayName)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                        .help(group.displayName)
+                                    // Remembered numbers, not live ones: say how old.
+                                    if let updated = group.updatedAt, context.date.timeIntervalSince(updated) > 600 {
+                                        Text(Self.asOfLabel(for: updated, now: context.date))
+                                            .font(.system(size: 8.5))
+                                            .foregroundStyle(Theme.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 HStack(alignment: .top, spacing: 8) {
                                     ForEach(group.windows, id: \.period) { window in
                                         antigravityWindow(window, now: context.date)
@@ -273,7 +282,7 @@ struct CreditsPane: View {
 
     private func antigravityWindow(_ window: AntigravityQuota.Window, now: Date) -> some View {
         let isWeekly = window.period == .weekly
-        let utilization = window.usedPercent
+        let utilization = window.usedPercent(at: now)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 3) {
                 Text(isWeekly ? localized("7d") : localized("5h"))
@@ -286,8 +295,8 @@ struct CreditsPane: View {
                     .foregroundStyle(color(for: utilization))
             }
             bar(utilization)
-            if let reset = window.resetsAt {
-                let interval = max(0, reset.timeIntervalSince(now))
+            if let reset = window.resetsAt, reset > now {
+                let interval = reset.timeIntervalSince(now)
                 Text(Self.elapsedFormatter.string(from: interval) ?? "—")
                     .font(.system(size: 8.5))
                     .foregroundStyle(Theme.tertiary)
