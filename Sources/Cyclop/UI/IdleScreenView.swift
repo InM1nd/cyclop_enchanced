@@ -142,6 +142,7 @@ struct IdleScreenView: View {
             ("claude", sessions.claudeCount),
             ("codex", sessions.codexCount),
             ("cursor", sessions.cursorCount),
+            ("gemini", sessions.geminiCount),
         ]
         var y: CGFloat = 36
         context.draw(

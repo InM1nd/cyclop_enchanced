@@ -3,6 +3,9 @@ import Foundation
 
 /// Counts the supported CLI processes from a `ps` scan. The npm build of
 /// Gemini CLI runs under Node, so it also checks Node's script argument.
+/// The Antigravity CLI agent (lowercase `antigravity`, e.g. launched over
+/// ACP) runs Gemini too and counts as Gemini; the desktop app's executable
+/// is `Antigravity` and is not an agent session.
 ///
 /// ChatGPT's desktop app happens to bundle its own binary also named
 /// `codex` (an internal codename, unrelated to the Codex CLI), so a codex
@@ -70,7 +73,7 @@ final class ProcessMonitorStore: ObservableObject {
                 case "codex" where !path.contains("ChatGPT.app"): counts.codex += 1
                 case "cursor-agent": counts.cursor += 1
                 case "opencode": counts.opencode += 1
-                case "gemini": counts.gemini += 1
+                case "gemini", "antigravity": counts.gemini += 1
                 case "node" where nodeRunsGemini(pid: pid): counts.gemini += 1
                 default: break
                 }
