@@ -20,11 +20,17 @@ struct IdleArtworkView: NSViewRepresentable {
     let accent: String
     let defaultAccent: String
     let reduceMotion: Bool
+    /// Called once the page has drawn its first state, so the overlay can
+    /// fade in something real instead of a page still loading.
+    var onReady: () -> Void = {}
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let webView = PassiveWebView(frame: .zero, configuration: configuration)
+        // Until the page paints, WebKit fills with white; transparent lets
+        // the black backdrop show instead.
+        webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         return webView
     }
@@ -49,8 +55,10 @@ struct IdleArtworkView: NSViewRepresentable {
         private var loaded = false
         private var attemptedRecovery = false
         private var state: Data?
+        private var onReady: (() -> Void)?
 
         func update(_ view: IdleArtworkView, in webView: WKWebView) {
+            if !loaded { onReady = view.onReady }
             guard let directory = IdleArtworkView.artworkDirectory else { return }
             let url = directory.appending(path: "\(view.artwork.page).html").absoluteURL
             let total = view.counts.reduce(0, +)
@@ -99,6 +107,10 @@ struct IdleArtworkView: NSViewRepresentable {
             guard let state, let options = try? JSONSerialization.jsonObject(with: state) else { return }
             webView.callAsyncJavaScript("window.setIdleScreen(state)", arguments: ["state": options], in: nil, in: .page) { result in
                 if case let .failure(error) = result { NSLog("Cyclop idle artwork: %@", error.localizedDescription) }
+                // One more frame for the state to reach the screen.
+                let ready = self.onReady
+                self.onReady = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { ready?() }
             }
         }
     }

@@ -19,10 +19,10 @@ struct IdleScreenView: View {
     ]
 
     var body: some View {
-        // Open/close is AppKit window alpha only. Scaling this Canvas during
-        // the transition forced Portrait/Matrix to redraw every spring tick.
+        // Transparent: the controller fades a black backdrop under this view
+        // and animates this view's layer on its own, so open/close never
+        // has to re-render the scene.
         ZStack {
-            Color.black
             if session.isLive {
                 if let artwork = settings.style.artwork {
                     ZStack {
@@ -31,7 +31,8 @@ struct IdleScreenView: View {
                             counts: [sessions.claudeCount, sessions.codexCount, sessions.cursorCount, sessions.geminiCount],
                             accent: settings.hex(for: settings.style),
                             defaultAccent: settings.style.defaultHex,
-                            reduceMotion: reduceMotion
+                            reduceMotion: reduceMotion,
+                            onReady: { session.markReady() }
                         )
                         .accessibilityLabel(localized(settings.style.titleKey))
                         hint(accent: settings.accent.opacity(0.65))
