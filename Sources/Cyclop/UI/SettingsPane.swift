@@ -450,6 +450,18 @@ private struct IdleScreenStyleSection: View {
                 }
             }
             colorSliders
+            if settings.style.artwork != nil {
+                HStack(spacing: 8) {
+                    Text(localized("Black background"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 0)
+                    Toggle("", isOn: $settings.blackBackground)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                }
+            }
         }
     }
 

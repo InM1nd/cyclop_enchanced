@@ -32,6 +32,7 @@ struct IdleScreenView: View {
                             accent: settings.hex(for: settings.style),
                             defaultAccent: settings.style.defaultHex,
                             reduceMotion: reduceMotion,
+                            black: settings.blackBackground,
                             onReady: { session.markReady() }
                         )
                         .accessibilityLabel(localized(settings.style.titleKey))

@@ -66,12 +66,19 @@ final class IdleScreenSettings: ObservableObject {
 
     private static let styleKey = "idleScreen.style"
     private static let colorsKey = "idleScreen.colors"
+    private static let blackKey = "idleScreen.blackBackground"
 
     @Published var style: Style {
         didSet { UserDefaults.standard.set(style.rawValue, forKey: Self.styleKey) }
     }
 
     @Published private(set) var hexByStyle: [String: String]
+
+    /// Plain black behind the bundled artwork scenes instead of their tinted
+    /// gradients. The Canvas scenes are black already.
+    @Published var blackBackground: Bool {
+        didSet { UserDefaults.standard.set(blackBackground, forKey: Self.blackKey) }
+    }
 
     var accent: Color { color(for: style) }
 
@@ -85,6 +92,7 @@ final class IdleScreenSettings: ObservableObject {
             style = .agents
         }
         hexByStyle = UserDefaults.standard.dictionary(forKey: Self.colorsKey) as? [String: String] ?? [:]
+        blackBackground = UserDefaults.standard.bool(forKey: Self.blackKey)
         migrateColorKeys()
     }
 

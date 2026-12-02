@@ -13,41 +13,52 @@
     --accent: #5ee6ff;
     position: relative; width: 100%; height: 100%; overflow: hidden;
     font-family: var(--mono);
-    background: radial-gradient(ellipse at 50% 52%, #0b2129, #071419 46%, #04090c 80%);
+    background: radial-gradient(ellipse at 50% 53%, #0c2630, #071519 44%, #03080a 82%);
   }
+  .scene[data-black] { background: #000; }
   /* CRT: fine scanlines plus a vignette, above everything, never hit-tested. */
   .scene::after {
     content: ""; position: absolute; inset: 0; pointer-events: none;
     background:
-      repeating-linear-gradient(to bottom, rgba(140, 240, 255, .035) 0 1px, transparent 1px 3px),
-      radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(0, 0, 0, .55) 100%);
+      repeating-linear-gradient(to bottom, rgba(140, 240, 255, .03) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at 50% 50%, transparent 58%, rgba(0, 0, 0, .6) 100%);
   }
+  .scene[data-black]::after { background: repeating-linear-gradient(to bottom, rgba(140, 240, 255, .022) 0 1px, transparent 1px 3px); }
   canvas { display: block; width: 100%; height: 100%; }
   .hud {
-    position: absolute; left: 3.4vw; right: 3.4vw; display: flex; justify-content: space-between; gap: 2em;
-    font-size: clamp(10px, 1.02vw, 17px); letter-spacing: .12em; white-space: nowrap;
+    position: absolute; left: 3.2vw; right: 3.2vw; display: flex; justify-content: space-between; gap: 2em;
+    font-size: clamp(10px, 1vw, 17px); letter-spacing: .14em; white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
-  .hud.top { top: 3.2vh; color: #6fa9b4; }
-  .hud.top b { color: var(--accent); font-weight: 600; }
-  .hud.bottom { bottom: 3vh; color: #4f8590; font-size: clamp(9px, .9vw, 15px); }
+  .hud.top { top: 3vh; color: #6fa9b4; }
+  .hud.top b { color: var(--accent); font-weight: 600; text-shadow: 0 0 10px rgba(94, 230, 255, .5); }
+  .hud.top .dim { color: #3c6a73; }
+  .hud.bottom { bottom: 2.8vh; color: #4f8590; font-size: clamp(9px, .88vw, 15px); }
   .summary { color: #c9f6ff; }
-  .ticker { position: absolute; left: 0; right: 0; bottom: 7.4vh; overflow: hidden; white-space: pre;
-    font-size: clamp(8px, .78vw, 13px); letter-spacing: .14em; color: #2f6670; opacity: .8; }
+  .rec { color: #ff6b6b; animation: blink 1.6s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: .15; } }
+  .ticker { position: absolute; left: 0; right: 0; bottom: 6.8vh; overflow: hidden; white-space: pre;
+    font-size: clamp(8px, .76vw, 13px); letter-spacing: .14em; color: #2a5f69; opacity: .85;
+    mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent); }
   .panel {
     position: absolute; margin: 0; white-space: pre; user-select: none;
-    font: 500 clamp(9px, min(.92vw, 1.6vh), 16px)/1.22 var(--mono);
+    font: 500 clamp(9px, min(.88vw, 1.55vh), 15px)/1.24 var(--mono);
     color: #5d8f99; font-variant-numeric: tabular-nums;
-    text-shadow: 0 0 6px color-mix(in srgb, var(--tint) 30%, transparent);
+    text-shadow: 0 0 7px color-mix(in srgb, var(--tint) 32%, transparent);
   }
-  .panel[data-corner="tl"] { top: 10vh; left: 3.4vw; }
-  .panel[data-corner="tr"] { top: 10vh; right: 3.4vw; }
-  .panel[data-corner="bl"] { bottom: 12vh; left: 3.4vw; }
-  .panel[data-corner="br"] { bottom: 12vh; right: 3.4vw; }
+  .panel[data-corner="tl"] { top: 9vh; left: 3.2vw; }
+  .panel[data-corner="tr"] { top: 9vh; right: 3.2vw; }
+  .panel[data-corner="bl"] { bottom: 11vh; left: 3.2vw; }
+  .panel[data-corner="br"] { bottom: 11vh; right: 3.2vw; }
+  .panel[data-corner="ml"] { top: 50%; left: 3.2vw; transform: translateY(-50%); }
+  .panel[data-corner="mr"] { top: 50%; right: 3.2vw; transform: translateY(-50%); line-height: 1.04; }
   .panel .on { color: var(--tint); }
+  .panel .dim { color: #36606a; }
   .panel .frame { color: color-mix(in srgb, var(--tint) 45%, #1d3a40); }
   .panel[data-count="0"] .frame { color: #1f3b41; }
   .panel[data-count="0"] { text-shadow: none; }
+  .panel .big { color: var(--tint); text-shadow: 0 0 12px color-mix(in srgb, var(--tint) 55%, transparent); }
+  .panel .t0 { color: #ffb48a; } .panel .t1 { color: #7ff0d4; } .panel .t2 { color: #93b8ff; } .panel .t3 { color: #d8a6ff; }
 </style>
 <script defer src="palette.js"></script>
 <script defer src="radar.js"></script>
@@ -56,13 +67,13 @@
   <div class="scene">
     <canvas aria-hidden="true"></canvas>
     <div class="hud top">
-      <span><b>[◇]</b> CYCLOP // AGENT RADAR</span>
-      <span><span class="summary"></span>&nbsp;&nbsp;<span class="clock">T+00:00:00</span></span>
+      <span><b>[◇]</b> CYCLOP <span class="dim">//</span> AGENT RADAR <span class="dim">· MK-IV</span></span>
+      <span><span class="rec">●</span> <span class="summary"></span>&nbsp;&nbsp;<span class="clock">T+00:00:00</span></span>
     </div>
     <div class="ticker" aria-hidden="true"></div>
     <div class="hud bottom" aria-hidden="true">
       <span class="readout"></span>
-      <span>SYS NOMINAL ▮ LINK SECURE ▮ CH-04</span>
+      <span class="status">SYS NOMINAL ▮ LINK SECURE ▮ CH-04</span>
     </div>
   </div>
 </body>

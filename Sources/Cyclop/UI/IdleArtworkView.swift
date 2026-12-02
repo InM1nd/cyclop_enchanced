@@ -21,6 +21,7 @@ struct IdleArtworkView: NSViewRepresentable {
     let accent: String
     let defaultAccent: String
     let reduceMotion: Bool
+    var black = false
     /// Called once the page has drawn its first state, so the overlay can
     /// fade in something real instead of a page still loading.
     var onReady: () -> Void = {}
@@ -69,6 +70,7 @@ struct IdleArtworkView: NSViewRepresentable {
                 "accent": view.accent,
                 "defaultAccent": view.defaultAccent,
                 "reduceMotion": view.reduceMotion,
+                "black": view.black,
                 "closed": localized("Process closed"),
                 "zero": localized("All processes closed"),
                 "totalLabel": localized(total == 1 ? "%d process" : "%d processes", total),
@@ -106,7 +108,7 @@ struct IdleArtworkView: NSViewRepresentable {
 
         private func applyState(to webView: WKWebView) {
             guard let state, let options = try? JSONSerialization.jsonObject(with: state) else { return }
-            webView.callAsyncJavaScript("window.setIdleScreen(state)", arguments: ["state": options], in: nil, in: .page) { result in
+            webView.callAsyncJavaScript("document.documentElement.toggleAttribute('data-black', Boolean(state.black)); window.setIdleScreen(state)", arguments: ["state": options], in: nil, in: .page) { result in
                 if case let .failure(error) = result { NSLog("Cyclop idle artwork: %@", error.localizedDescription) }
                 // One more frame for the state to reach the screen.
                 let ready = self.onReady
