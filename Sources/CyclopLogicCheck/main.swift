@@ -142,6 +142,14 @@ enum CyclopLogicCheck {
         expect(RemoteAgentScan.parse("bash: sh: not found") == nil, "Remote scan rejects output without counts")
         expect(RemoteAgentScan.hosts(in: " devbox, pc2 ") == ["devbox", "pc2"], "Remote hosts split on commas and spaces")
 
+        let disk: Int64 = 500_000_000_000 // threshold 25 GB
+        let low = LowDiskSpace.check(free: 20_000_000_000, capacity: disk, notified: false)
+        expect(low.notify && low.notified, "Low disk space notifies on crossing the line")
+        expect(!LowDiskSpace.check(free: 18_000_000_000, capacity: disk, notified: true).notify, "Low disk space stays quiet once notified")
+        expect(LowDiskSpace.check(free: 27_000_000_000, capacity: disk, notified: true).notified, "Low disk space keeps the notice inside the margin")
+        expect(!LowDiskSpace.check(free: 31_000_000_000, capacity: disk, notified: true).notified, "Low disk space re-arms past the margin")
+        expect(LowDiskSpace.threshold(capacity: 100_000_000_000) == 10_000_000_000, "Low disk space floor is 10 GB")
+
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")

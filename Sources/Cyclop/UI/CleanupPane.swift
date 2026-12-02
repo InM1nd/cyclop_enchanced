@@ -27,6 +27,10 @@ struct CleanupList: View {
             )
 
             footer
+
+            if !cleanup.removed.isEmpty {
+                recentlyRemoved
+            }
         }
         .task(id: confirmArmed) {
             guard confirmArmed else { return }
@@ -43,10 +47,21 @@ struct CleanupList: View {
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.target.title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white)
-                Text(item.blockedReason ?? item.target.description)
+                HStack(spacing: 5) {
+                    Text(item.target.title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white)
+                    if item.target.safety == .review {
+                        Text(localized("REVIEW"))
+                            .font(.system(size: 7.5, weight: .bold))
+                            .tracking(0.4)
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule(style: .continuous).fill(Color.orange.opacity(0.15)))
+                    }
+                }
+                Text(item.blockedReason ?? item.description)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(item.blockedReason == nil ? Theme.tertiary : Color.orange.opacity(0.85))
                     .lineLimit(1)
@@ -67,6 +82,57 @@ struct CleanupList: View {
         .padding(.horizontal, 8)
         .frame(height: 32)
         .opacity(item.blockedReason == nil ? 1 : 0.6)
+        .help(item.resolved.count > 1 ? item.resolved.map { ($0.path as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n") : item.description)
+    }
+
+    /// What Clean Now sent to the Trash, each with a way back until the
+    /// Trash is emptied.
+    private var recentlyRemoved: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(localized("Recently removed").uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(Theme.tertiary)
+                .padding(.leading, 8)
+            VStack(spacing: 1) {
+                ForEach(cleanup.removed.prefix(8)) { item in
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.secondary)
+                            .frame(width: 16)
+                        Text(item.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(humanSize(item.size))
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.tertiary)
+                        Button {
+                            cleanup.putBack(item)
+                        } label: {
+                            Text(localized("Put Back"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .frame(height: 20)
+                                .background(Capsule(style: .continuous).fill(Theme.surfaceHover))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .help(item.original)
+                }
+            }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
     }
 
     private func symbol(for id: String) -> String {
@@ -79,6 +145,12 @@ struct CleanupList: View {
         case "appSupportCaches": return "square.stack.3d.up"
         case "cursorBackup": return "doc.badge.clock"
         case "cursorVacuum": return "arrow.triangle.2.circlepath"
+        case "logs": return "doc.text"
+        case "cargo": return "shippingbox.circle"
+        case "derivedData": return "hammer"
+        case "simulators": return "iphone"
+        case "oldNodeModules": return "folder.badge.minus"
+        case "trash": return "trash.slash"
         default: return "trash"
         }
     }
@@ -86,9 +158,16 @@ struct CleanupList: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if let freed = cleanup.lastFreed {
-                Text(localized("Freed %@", humanSize(freed)))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(localized("Freed %@", humanSize(freed)))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                    if let trashed = cleanup.lastTrashed {
+                        Text(localized("Moved to Trash: %@", humanSize(trashed)))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                }
             } else if cleanup.isScanning {
                 Text(localized("Scanning…"))
                     .font(.system(size: 11, weight: .medium))
