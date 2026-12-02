@@ -1,6 +1,7 @@
 import AppKit
 import CyclopLogic
 import Foundation
+import os
 import UserNotifications
 
 /// One line item on the Clean tab: a fixed, hand-picked cache location, how
@@ -213,14 +214,23 @@ final class CleanupStore: ObservableObject {
         lastTrashed = nil
         removed = Self.loadRemoved()
         let built = Self.allTargets
+        // Every target sizes at once: the slowest one (old node_modules,
+        // millions of small files) sets the wait instead of the sum.
+        let results = await withTaskGroup(of: (Int, Bool, [URL], Int64?).self) { group in
+            for (index, target) in built.enumerated() {
+                group.addTask(priority: .utility) {
+                    guard target.isAvailable() else { return (index, false, [], nil) }
+                    let resolved = target.resolve()
+                    return (index, true, resolved, Self.computeSize(for: target, resolved: resolved))
+                }
+            }
+            var all: [Int: (Bool, [URL], Int64?)] = [:]
+            for await (index, available, resolved, size) in group { all[index] = (available, resolved, size) }
+            return all
+        }
         var next: [CleanupItemState] = []
-        for target in built {
-            let found = await Task.detached(priority: .utility) { () -> (Bool, [URL], Int64?) in
-                guard target.isAvailable() else { return (false, [], nil) }
-                let resolved = target.resolve()
-                return (true, resolved, Self.computeSize(for: target, resolved: resolved))
-            }.value
-            guard found.0 else { continue }
+        for (index, target) in built.enumerated() {
+            guard let found = results[index], found.0 else { continue }
             // A search that found nothing is not worth a row.
             if case .trashDirectories = target.kind, found.1.isEmpty { continue }
             next.append(CleanupItemState(
@@ -274,7 +284,12 @@ final class CleanupStore: ObservableObject {
             guard let root = resolved.first else { return nil }
             return FileManager.default.allocatedSize(of: root)
         case .exactDirectories, .trashDirectories:
-            return resolved.reduce(Int64(0)) { $0 + FileManager.default.allocatedSize(of: $1) }
+            let total = OSAllocatedUnfairLock(initialState: Int64(0))
+            DispatchQueue.concurrentPerform(iterations: resolved.count) { index in
+                let size = FileManager.default.allocatedSize(of: resolved[index])
+                total.withLock { $0 += size }
+            }
+            return total.withLock { $0 }
         case .exactFile, .sqliteVacuum:
             guard let file = resolved.first else { return nil }
             let values = try? file.resourceValues(forKeys: [.fileAllocatedSizeKey])
@@ -437,37 +452,123 @@ final class CleanupStore: ObservableObject {
         }.max() ?? .distantPast
     }
 
-    /// `node_modules` of projects nobody has touched for a month: the
-    /// biggest thing a developer forgets on disk, restored by an install.
-    private nonisolated static func findOldNodeModules() -> [URL] {
+    /// What one walk over the project folders turned up for the three
+    /// project targets, so opening the tab walks the disk once, not thrice.
+    struct ProjectScan: Sendable {
+        var nodeModules: [URL] = []
+        var buildOutput: [URL] = []
+        var releaseBuilds: [URL] = []
+    }
+
+    private nonisolated static let projectScanCache = OSAllocatedUnfairLock<(at: Date, scan: ProjectScan)?>(initialState: nil)
+
+    private nonisolated static func projectScan() -> ProjectScan {
+        if let cached = projectScanCache.withLock({ $0 }), Date().timeIntervalSince(cached.at) < 20 { return cached.scan }
+        let scan = walkProjects()
+        projectScanCache.withLock { $0 = (Date(), scan) }
+        return scan
+    }
+
+    /// Always generated, whatever the project: framework and bundler output.
+    private nonisolated static let buildFolders: Set<String> = [
+        ".next", ".turbo", ".nuxt", ".output", ".svelte-kit", ".parcel-cache", ".vite", ".expo", "DerivedData",
+    ]
+    /// Generated only in some projects; taken only when git ignores them.
+    private nonisolated static let ignoredBuildFolders: Set<String> = ["dist", "build", "out", "coverage"]
+    /// Where packaged builds land.
+    private nonisolated static let packageFolders: Set<String> = ["release", "releases", "dist", "build", "out"]
+    private nonisolated static let buildStaleAfter: TimeInterval = 14 * 86_400
+    private nonisolated static let installerStaleAfter: TimeInterval = 30 * 86_400
+
+    private nonisolated static func walkProjects() -> ProjectScan {
+        let fm = FileManager.default
         let now = Date()
-        var found: [URL] = []
+        var scan = ProjectScan()
+        var touched: [URL: Bool] = [:]
+        func stale(_ project: URL, _ age: TimeInterval) -> Bool {
+            now.timeIntervalSince(lastTouched(project)) > age
+        }
         for root in projectRoots {
-            guard let enumerator = FileManager.default.enumerator(
+            guard let enumerator = fm.enumerator(
                 at: root,
-                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsPackageDescendants]
             ) else { continue }
             for case let url as URL in enumerator {
                 guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
-                if url.lastPathComponent == "node_modules" {
+                let name = url.lastPathComponent
+                let project = url.deletingLastPathComponent()
+                if name == "node_modules" {
                     enumerator.skipDescendants()
-                    if now.timeIntervalSince(lastTouched(url.deletingLastPathComponent())) > staleAfter {
-                        found.append(url)
-                    }
+                    if stale(project, staleAfter) { scan.nodeModules.append(url) }
+                    continue
+                }
+                if packageFolders.contains(name) {
+                    scan.releaseBuilds += supersededPackages(in: url)
+                }
+                if isBuildOutput(url, in: project) {
+                    enumerator.skipDescendants()
+                    let old = touched[project] ?? stale(project, buildStaleAfter)
+                    touched[project] = old
+                    if old { scan.buildOutput.append(url) }
+                    continue
+                }
+                // Hidden folders hold nothing of ours except the worktrees
+                // whose builds are the most forgotten of all.
+                if name.hasPrefix("."), name != ".worktrees" {
+                    enumerator.skipDescendants()
                 } else if enumerator.level >= 5 {
                     enumerator.skipDescendants()
                 }
             }
         }
-        return found
+        // Installers in Downloads: older versions, and anything a month old.
+        let downloads = home.appendingPathComponent("Downloads", isDirectory: true)
+        scan.releaseBuilds += supersededPackages(in: downloads)
+        let installers = (try? fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in installers where ["dmg", "pkg"].contains(file.pathExtension.lowercased()) {
+            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+            if now.timeIntervalSince(date) > installerStaleAfter, !scan.releaseBuilds.contains(file) {
+                scan.releaseBuilds.append(file)
+            }
+        }
+        return scan
+    }
+
+    private nonisolated static func isBuildOutput(_ url: URL, in project: URL) -> Bool {
+        let name = url.lastPathComponent
+        let fm = FileManager.default
+        if buildFolders.contains(name) { return true }
+        if name == ".build" { return fm.fileExists(atPath: project.appendingPathComponent("Package.swift").path) }
+        if name == "target" { return fm.fileExists(atPath: project.appendingPathComponent("Cargo.toml").path) }
+        // Only inside a repository: asking git anywhere else proves nothing,
+        // and without the developer tools `/usr/bin/git` offers to install them.
+        guard ignoredBuildFolders.contains(name),
+              fm.fileExists(atPath: project.appendingPathComponent(".git").path) else { return false }
+        return run("/usr/bin/git", ["-C", project.path, "check-ignore", "-q", name])
+    }
+
+    private nonisolated static func supersededPackages(in folder: URL) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return ReleaseBuilds.superseded(names).map { folder.appendingPathComponent($0) }
     }
 
     private nonisolated static func describeOldProjects(_ found: [URL]) -> String {
         let names = found.map { $0.deletingLastPathComponent().lastPathComponent }
-        let shown = names.prefix(3).joined(separator: ", ")
-        let more = names.count > 3 ? " +\(names.count - 3)" : ""
-        return localized("Untouched 30+ days: %@ — to the Trash, can be put back", shown + more)
+        return localized("Untouched 30+ days: %@ — to the Trash, can be put back", summary(names))
+    }
+
+    private nonisolated static func describeBuildOutput(_ found: [URL]) -> String {
+        let names = found.map { "\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)" }
+        return localized("Projects untouched 14+ days: %@", summary(names))
+    }
+
+    private nonisolated static func describeReleaseBuilds(_ found: [URL]) -> String {
+        localized("Older versions and month-old installers: %@ — newest kept", summary(found.map(\.lastPathComponent)))
+    }
+
+    private nonisolated static func summary(_ names: [String]) -> String {
+        names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " +\(names.count - 3)" : "")
     }
 
     private nonisolated static var trashReadable: Bool {
@@ -630,8 +731,30 @@ final class CleanupStore: ObservableObject {
                 safety: .review,
                 isAvailable: { true },
                 isBlocked: { nil },
-                resolve: { findOldNodeModules() },
+                resolve: { projectScan().nodeModules },
                 describe: { describeOldProjects($0) }
+            ),
+            CleanupTarget(
+                id: "buildOutput",
+                title: localized("Old build output"),
+                description: "",
+                kind: .trashDirectories,
+                safety: .review,
+                isAvailable: { true },
+                isBlocked: { nil },
+                resolve: { projectScan().buildOutput },
+                describe: { describeBuildOutput($0) }
+            ),
+            CleanupTarget(
+                id: "releaseBuilds",
+                title: localized("Old release builds"),
+                description: "",
+                kind: .trashDirectories,
+                safety: .review,
+                isAvailable: { true },
+                isBlocked: { nil },
+                resolve: { projectScan().releaseBuilds },
+                describe: { describeReleaseBuilds($0) }
             ),
             CleanupTarget(
                 id: "trash",
@@ -652,17 +775,22 @@ private extension FileManager {
     /// shelling out to `du -sh`, which this only falls back to if a target
     /// ever needs sizing this can't reach.
     func allocatedSize(of url: URL) -> Int64 {
-        guard let enumerator = enumerator(
-            at: url,
-            includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isDirectoryKey],
-            options: []
-        ) else { return 0 }
+        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]),
+           values.isDirectory == false {
+            return Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+        }
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isDirectoryKey, .linkCountKey]
+        guard let enumerator = enumerator(at: url, includingPropertiesForKeys: keys, options: []) else { return 0 }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isDirectoryKey]),
+            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)),
                   values.isDirectory != true
             else { continue }
-            total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+            // A hard-linked file (pnpm links every package into each project
+            // from one store) counts its share, not its whole size per link —
+            // otherwise ten projects sharing one copy read as ten copies.
+            let size = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+            total += size / Int64(max(1, values.linkCount ?? 1))
         }
         return total
     }

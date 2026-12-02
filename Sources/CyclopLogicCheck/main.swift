@@ -150,6 +150,12 @@ enum CyclopLogicCheck {
         expect(!LowDiskSpace.check(free: 31_000_000_000, capacity: disk, notified: true).notified, "Low disk space re-arms past the margin")
         expect(LowDiskSpace.threshold(capacity: 100_000_000_000) == 10_000_000_000, "Low disk space floor is 10 GB")
 
+        let builds = ["Tandem-0.1.16-arm64.dmg", "Tandem-0.1.17-arm64.dmg", "Tandem-0.1.9-arm64.dmg",
+                      "Tandem-0.1.16-arm64.zip", "Tandem-0.1.17-arm64.zip", "Cyclop-0.12.7.dmg", "notes-1.2.txt", "Other-v2.0.pkg"]
+        expect(ReleaseBuilds.superseded(builds) == ["Tandem-0.1.16-arm64.dmg", "Tandem-0.1.16-arm64.zip", "Tandem-0.1.9-arm64.dmg"],
+               "Release builds keep the newest of each build and ignore lone or non-package files")
+        expect(ReleaseBuilds.superseded(["App-1.10.0.dmg", "App-1.9.0.dmg"]) == ["App-1.9.0.dmg"], "Release builds compare versions numerically")
+
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")

@@ -309,3 +309,7 @@
 "Empties the Trash for good — what is there can no longer be put back." = "Empties the Trash for good — what is there can no longer be put back.";
 "Needs Full Disk Access" = "Needs Full Disk Access";
 "Low disk space: %@ free. Open Cyclop → Memory to clean up." = "Low disk space: %@ free. Open Cyclop → Memory to clean up.";
+"Old build output" = "Old build output";
+"Projects untouched 14+ days: %@" = "Projects untouched 14+ days: %@";
+"Old release builds" = "Old release builds";
+"Older versions and month-old installers: %@ — newest kept" = "Older versions and month-old installers: %@ — newest kept";

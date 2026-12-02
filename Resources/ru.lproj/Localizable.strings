@@ -307,3 +307,7 @@
 "Empties the Trash for good — what is there can no longer be put back." = "Очищает Корзину насовсем — вернуть оттуда уже ничего не получится.";
 "Needs Full Disk Access" = "Нужен полный доступ к диску";
 "Low disk space: %@ free. Open Cyclop → Memory to clean up." = "Мало места на диске: свободно %@. Откройте Cyclop → Память, чтобы почистить.";
+"Old build output" = "Старые сборки";
+"Projects untouched 14+ days: %@" = "Проекты без изменений 14+ дней: %@";
+"Old release builds" = "Старые версии сборок";
+"Older versions and month-old installers: %@ — newest kept" = "Прошлые версии и установщики старше месяца: %@ — новейшая остаётся";

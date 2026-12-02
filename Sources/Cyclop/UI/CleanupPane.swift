@@ -150,6 +150,8 @@ struct CleanupList: View {
         case "derivedData": return "hammer"
         case "simulators": return "iphone"
         case "oldNodeModules": return "folder.badge.minus"
+        case "buildOutput": return "hammer.circle"
+        case "releaseBuilds": return "shippingbox.and.arrow.backward"
         case "trash": return "trash.slash"
         default: return "trash"
         }
