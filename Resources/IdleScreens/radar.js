@@ -1,32 +1,21 @@
 (() => {
   const tau = 2 * Math.PI;
-  const ramp = ".:-=+*#%@";
-  const sparks = "▁▂▃▄▅▆▇█";
+  const ramp = ".:-=+*";
   const clamp = (value) => Math.min(1, Math.max(0, value));
   const mix = (from, to, amount) => from + (to - from) * amount;
   const turn = (angle) => ((angle % tau) + tau) % tau;
-  const pad = (value, size = 2) => String(value).padStart(size, '0');
-  const escape = (text) => String(text).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
-  const bearing = (angle) => Math.round(turn(angle + Math.PI / 2) * 180 / Math.PI) % 360;
+  const pad = (value) => String(value).padStart(2, '0');
 
   // Screen angles (y grows down): each provider owns one quadrant of the scope.
   const agents = [
-    {name: 'CLAUDE', code: 'CLD', angle: -2.36, color: '#ffb48a', corner: 'tl'},
-    {name: 'CODEX', code: 'CDX', angle: -0.79, color: '#7ff0d4', corner: 'tr'},
-    {name: 'CURSOR', code: 'CSR', angle: 2.36, color: '#93b8ff', corner: 'bl'},
-    {name: 'GEMINI', code: 'GEM', angle: 0.79, color: '#d8a6ff', corner: 'br'},
+    {name: 'CLAUDE', code: 'CLD', angle: -2.36, color: '#ffb48a'},
+    {name: 'CODEX', code: 'CDX', angle: -0.79, color: '#7ff0d4'},
+    {name: 'CURSOR', code: 'CSR', angle: 2.36, color: '#93b8ff'},
+    {name: 'GEMINI', code: 'GEM', angle: 0.79, color: '#d8a6ff'},
   ];
   const accent = '#5ee6ff';
   const hot = '#d8fbff';
-  const deep = '#1f7f92';
-  const muted = '#3f6670';
-  const digits = {
-    0: ['███', '█ █', '█ █', '█ █', '███'], 1: [' █ ', '██ ', ' █ ', ' █ ', '███'],
-    2: ['███', '  █', '███', '█  ', '███'], 3: ['███', '  █', ' ██', '  █', '███'],
-    4: ['█ █', '█ █', '███', '  █', '  █'], 5: ['███', '█  ', '███', '  █', '███'],
-    6: ['███', '█  ', '███', '█ █', '███'], 7: ['███', '  █', ' █ ', ' █ ', ' █ '],
-    8: ['███', '█ █', '███', '█ █', '███'], 9: ['███', '█ █', '███', '  █', '███'],
-  };
+  const muted = '#3a5d65';
 
   const shades = new Map();
   function shade(hex, alpha) {
@@ -49,21 +38,13 @@
   const canvas = sceneElement.querySelector('canvas');
   const context = canvas.getContext('2d');
   const summary = sceneElement.querySelector('.summary');
-  const clock = sceneElement.querySelector('.clock');
-  const readout = sceneElement.querySelector('.readout');
-  const ticker = sceneElement.querySelector('.ticker');
-  function makePanel(corner, tint) {
-    const panel = document.createElement('pre');
-    panel.className = 'panel';
-    panel.dataset.corner = corner;
-    panel.style.setProperty('--tint', tint);
-    panel.setAttribute('aria-hidden', 'true');
-    sceneElement.append(panel);
-    return panel;
-  }
-  const panels = agents.map(agent => makePanel(agent.corner, agent.color));
-  const logPanel = makePanel('ml', accent);
-  const totalPanel = makePanel('mr', accent);
+  const legend = sceneElement.querySelector('.legend');
+  const legendItems = agents.map(agent => {
+    const item = document.createElement('span');
+    item.style.setProperty('--tint', agent.color);
+    legend.append(item);
+    return item;
+  });
 
   let width = 0, height = 0, cols = 0, rows = 0, cw = 1, ch = 1;
   let glyphs = [], colors = [], depths = new Float32Array(0), bright = new Uint8Array(0);
@@ -71,16 +52,9 @@
   let paused = true;
   let configured = false;
   let counts = [0, 0, 0, 0];
-  let labels = ['', '', '', ''];
-  let closedLabel = '';
   const activity = [0, 0, 0, 0];
   const since = [null, null, null, null];
-  const signal = agents.map(() => Array(18).fill(0));
-  const events = [];
   let sweep = -Math.PI / 2;
-  let nextSample = 0;
-  let tickerText = '';
-  let nextTick = 0;
   let frameID = 0;
   let previousFrame = 0;
 
@@ -91,8 +65,8 @@
     const ratio = Math.min(devicePixelRatio, 2);
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
-    cols = Math.max(80, Math.min(270, Math.floor(width / 5.3)));
-    rows = Math.max(40, Math.min(112, Math.floor(height / 9)));
+    cols = Math.max(80, Math.min(260, Math.floor(width / 5.4)));
+    rows = Math.max(40, Math.min(110, Math.floor(height / 9.2)));
     cw = width / cols;
     ch = height / rows;
     glyphs = Array(cols * rows);
@@ -106,7 +80,7 @@
     draw();
   }
 
-  /// `glow` marks the few glyphs drawn a second time with a bloom.
+  /// `glow` marks the few glyphs drawn a second time with a soft bloom.
   function put(col, row, glyph, color, depth, glow = 0) {
     if (col < 0 || col >= cols || row < 0 || row >= rows) return;
     const index = row * cols + col;
@@ -132,28 +106,14 @@
     return s * c > 0 ? '/' : '\\';
   }
 
-  function background(cx, cy, radius) {
-    const drift = Math.floor(time * 3);
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        const x = (col + .5) * cw - cx, y = (row + .5) * ch - cy;
-        if (Math.hypot(x, y) < radius * 1.27) continue;
-        if (col % 10 === 0 && row % 5 === 0) put(col, row, '+', shade(accent, .1), 0);
-        else if (col % 10 === 0 && hash(col, row) > .55) put(col, row, '·', shade(accent, .045), 0);
-        else if (hash(col + drift * 17, row) > .9965) put(col, row, '.', shade(accent, .12), 0);
-      }
-    }
-  }
-
   function scope(cx, cy, radius, boot, glow) {
-    const trail = 1.4;
-    const span = 1.24;
+    const trail = 1.1;
+    const span = 1.06;
     const c0 = Math.max(0, Math.floor((cx - radius * span) / cw));
     const c1 = Math.min(cols - 1, Math.ceil((cx + radius * span) / cw));
     const r0 = Math.max(0, Math.floor((cy - radius * span) / ch));
     const r1 = Math.min(rows - 1, Math.ceil((cy + radius * span) / ch));
-    const flicker = Math.floor(time * 7);
-    const spin = time * .07;
+    const flicker = Math.floor(time * 6);
     for (let row = r0; row <= r1; row++) {
       for (let col = c0; col <= c1; col++) {
         const x = (col + .5) * cw - cx;
@@ -162,238 +122,103 @@
         const d = pixel / radius;
         if (d > span || d > boot * span) continue;
         const angle = Math.atan2(y, x);
-        const behind = turn(sweep - angle);
-        // Half a cell measured along the radius, so a ring is one glyph thick
-        // whichever way it runs even though cells are taller than wide.
+        // Half a cell measured along the radius: rings stay one glyph thick.
         const half = .5 * (Math.abs(Math.cos(angle)) * cw + Math.abs(Math.sin(angle)) * ch);
 
-        // Outer targeting ring: dashed segments turning slowly against the sweep.
-        if (Math.abs(pixel - radius * 1.19) < half) {
-          const phase = turn(angle + spin) / tau * 16;
-          const inSegment = phase - Math.floor(phase) < .62;
-          if (inSegment) put(col, row, edge(angle), shade(accent, Math.floor(phase) % 4 === 0 ? .55 : .26), 3);
-          continue;
-        }
-        // Bezel: solid ring, tinted by the quadrant's provider while it runs.
+        // Bezel, tinted by a quadrant's provider while it runs.
         if (Math.abs(pixel - radius) < half) {
-          let tint = accent, alpha = .7, lit = 0;
+          let tint = accent, alpha = .5, lit = 0;
           agents.forEach((agent, i) => {
             const off = Math.abs(Math.atan2(Math.sin(angle - agent.angle), Math.cos(angle - agent.angle)));
-            if (activity[i] > .05 && off < .66) { tint = agent.color; alpha = .6 + .4 * activity[i]; lit = 1; }
+            if (activity[i] > .05 && off < .6) { tint = agent.color; alpha = .45 + .45 * activity[i]; lit = 1; }
           });
           put(col, row, edge(angle), shade(tint, alpha), 4, lit);
           continue;
         }
-        // Degree ticks outside the bezel, every 5°, longer every 30°.
-        if (d > 1 && d < 1.1) {
+        // Twelve short ticks outside the bezel.
+        if (d > 1) {
           const degree = turn(angle) * 180 / Math.PI;
-          const off = Math.abs(degree - Math.round(degree / 5) * 5);
-          const major = Math.round(degree) % 30 === 0;
-          if (off < 1 && (d < 1.04 || (major && d < 1.08))) put(col, row, major ? '|' : '\'', shade(accent, major ? .5 : .3), 3);
+          if (d < 1.05 && Math.abs(degree - Math.round(degree / 30) * 30) < 1.1) put(col, row, '\'', shade(accent, .35), 3);
           continue;
         }
-        if (d > 1) continue;
-        let glyph = '', alpha = 0, depth = 0, color = accent;
-        // Range rings, the middle one solid.
-        const ring = d * 4;
+        let glyph = '', alpha = 0, color = accent;
+        const ring = d * 3;
         const nearest = Math.round(ring);
-        if (nearest >= 1 && Math.abs(ring - nearest) * radius / 4 < half) {
-          glyph = nearest === 2 ? edge(angle) : (col + row) % 2 ? '·' : '.';
-          alpha = nearest === 2 ? .22 : .32;
-          depth = 2;
-        } else if (Math.abs(x) < cw * .5) {
-          glyph = row % 2 ? '¦' : '';
-          alpha = .2;
-          depth = 1;
-        } else if (Math.abs(y) < ch * .5) {
-          glyph = col % 2 ? '-' : '';
-          alpha = .2;
-          depth = 1;
-        } else if (Math.abs(Math.abs(x) - Math.abs(y)) < cw * .5 && d > .1) {
-          glyph = (col + row) % 4 ? '' : '.';
-          alpha = .14;
-        } else if (hash(col, row + flicker * 131) > .993) {
-          glyph = '.';
-          alpha = .2;
+        if (nearest >= 1 && Math.abs(ring - nearest) * radius / 3 < half) {
+          glyph = (col + row) % 2 ? '·' : '';
+          alpha = .26;
+        } else if (Math.abs(x) < cw * .5 || Math.abs(y) < ch * .5) {
+          glyph = (col + row) % 3 ? '' : '·';
+          alpha = .18;
         }
-        // Sweep: a thin radial leading edge, then a dithered phosphor trail
-        // cooling from white-cyan to deep teal.
-        const lead = (Math.abs(Math.cos(angle)) * cw + Math.abs(Math.sin(angle)) * ch) / Math.max(pixel, 1) * .6;
+        // Sweep: a thin leading edge and a sparse trail that fades out.
+        const behind = turn(sweep - angle);
+        const lead = (Math.abs(Math.cos(angle)) * cw + Math.abs(Math.sin(angle)) * ch) / Math.max(pixel, 1) * .55;
         if (behind < Math.max(.012, lead) && d < .985) {
-          glyph = edge(angle + Math.PI / 2);
-          alpha = 1;
-          depth = 3;
-          color = hot;
-          put(col, row, glyph, shade(color, alpha), depth, 1);
+          put(col, row, edge(angle + Math.PI / 2), shade(hot, .9), 3, 1);
           continue;
         } else if (behind < trail) {
-          const k = (1 - behind / trail) ** 2.4;
-          const v = k * (.55 + .25 * glow);
-          if (hash(col * 7 + flicker, row * 3) < v * .72) {
-            glyph = ramp[Math.min(6, Math.floor(v * 8.5))];
-            alpha = .22 + v * .75;
-            color = k > .72 ? hot : k > .25 ? accent : deep;
-            depth = Math.max(depth, 1);
+          const k = (1 - behind / trail) ** 2.6;
+          const v = k * (.5 + .2 * glow);
+          if (hash(col * 7 + flicker, row * 3) < v * .55) {
+            glyph = ramp[Math.min(ramp.length - 1, Math.floor(v * 7))];
+            alpha = .15 + v * .6;
+            color = k > .7 ? hot : accent;
           } else if (glyph) {
-            alpha = Math.min(1, alpha + v * .8);
+            alpha = Math.min(1, alpha + v * .6);
           }
         }
-        if (glyph) put(col, row, glyph, shade(color, alpha), depth);
+        if (glyph) put(col, row, glyph, shade(color, alpha), 1);
       }
     }
-    if (boot < 1) return;
-    // Azimuth markers outside the ticks, and range labels on the 12 o'clock line.
-    [['000', -Math.PI / 2], ['090', 0], ['180', Math.PI / 2], ['270', Math.PI]].forEach(([label, a]) => {
-      centered(cx + Math.cos(a) * radius * 1.12, cy + Math.sin(a) * radius * 1.1, label, shade(accent, .7), 6, 0);
-    });
-    for (let k = 1; k <= 3; k++) {
-      text(Math.floor(cx / cw) + 2, Math.floor((cy - radius * k / 4) / ch), `${k * 25}`, shade(accent, .5), 5);
-    }
-    // Reticle: a small cross with an orbiting pip.
-    const col = Math.floor(cx / cw), row = Math.floor(cy / ch);
-    put(col, row, '+', shade(hot, 1), 6, 1);
-    put(col - 2, row, '-', shade(accent, .8), 6);
-    put(col + 2, row, '-', shade(accent, .8), 6);
-    put(col, row - 1, '|', shade(accent, .8), 6);
-    put(col, row + 1, '|', shade(accent, .8), 6);
-    putAt(cx + Math.cos(-time * 1.6) * cw * 4, cy + Math.sin(-time * 1.6) * ch * 2, '•', shade(accent, .7), 6);
+    put(Math.floor(cx / cw), Math.floor(cy / ch), '+', shade(accent, .8), 6);
   }
 
   function contacts(cx, cy, radius, boot) {
     agents.forEach((agent, i) => {
       const live = counts[i] > 0;
-      // Sector label just outside the targeting ring.
-      const lx = cx + Math.cos(agent.angle) * radius * 1.34;
-      const ly = cy + Math.sin(agent.angle) * radius * 1.3;
-      const tag = live ? `◢ ${agent.name} · ${pad(counts[i])} ◣` : `◢ ${agent.name} · -- ◣`;
-      if (boot >= 1) centered(lx, ly, tag, live ? shade(agent.color, .95) : shade(muted, .9), 20, live ? 1 : 0);
-
+      if (boot >= 1) {
+        const lx = cx + Math.cos(agent.angle) * radius * 1.2;
+        const ly = cy + Math.sin(agent.angle) * radius * 1.16;
+        centered(lx, ly, live ? `${agent.name} ${pad(counts[i])}` : agent.name, live ? shade(agent.color, .9) : shade(muted, .9), 20);
+      }
       const shown = Math.min(counts[i], 9);
       for (let j = 0; j < shown; j++) {
         const h1 = hash(i * 31 + j, 7), h2 = hash(i * 17 + j, 13);
-        const drift = .07 * (1 + h2);
-        const at = (t) => agent.angle + (h1 - .5) * 1.15 + Math.sin(t * drift + j) * .1;
-        const angle = at(time);
-        const reach = (.26 + .6 * h2) * radius;
+        const angle = agent.angle + (h1 - .5) * 1.1 + Math.sin(time * .07 * (1 + h2) + j) * .08;
+        const reach = (.28 + .58 * h2) * radius;
         if (reach > boot * radius) continue;
         const bx = cx + Math.cos(angle) * reach;
         const by = cy + Math.sin(angle) * reach;
         const passed = turn(sweep - angle);
-        // Phosphor persistence: bright as the beam crosses, cooling until the next pass.
-        const flare = Math.exp(-passed * .95) * clamp(activity[i]);
-        const col = Math.floor(bx / cw), row = Math.floor(by / ch);
-        // Wake: where the contact sat on earlier passes.
-        for (let k = 1; k <= 4; k++) {
-          const a = at(time - k * 2.2);
-          putAt(cx + Math.cos(a) * reach, cy + Math.sin(a) * reach, '·', shade(agent.color, (.5 - k * .1) * (.4 + flare)), 7);
-        }
-        // Ping: a ring expanding out of the contact after the beam crosses it.
-        if (passed < 1.9) {
-          const r = 1.3 * cw + passed * radius * .11;
+        // Bright as the beam crosses, cooling until the next pass.
+        const flare = Math.exp(-passed * 1.1) * clamp(activity[i]);
+        if (passed < 1.4) {
+          const r = 1.2 * cw + passed * radius * .09;
           const steps = Math.max(10, Math.floor(tau * r / cw));
           for (let s = 0; s < steps; s++) {
             const a = s / steps * tau;
-            putAt(bx + Math.cos(a) * r, by + Math.sin(a) * r * .92, passed < .55 ? 'o' : '.', shade(agent.color, (1 - passed / 1.9) * .75), 8);
+            putAt(bx + Math.cos(a) * r, by + Math.sin(a) * r * .92, '·', shade(agent.color, (1 - passed / 1.4) * .6), 8);
           }
         }
-        put(col, row, '@', shade(passed < .4 ? hot : agent.color, .3 + .7 * flare), 12, flare > .3 ? 1 : 0);
-        if (flare > .3) {
-          const a = shade(agent.color, flare);
-          put(col - 2, row - 1, '┌', a, 11); put(col + 2, row - 1, '┐', a, 11);
-          put(col - 2, row + 1, '└', a, 11); put(col + 2, row + 1, '┘', a, 11);
-        }
-        text(col + 4, row - 1, `${agent.code}-${pad(j + 1)}`, shade(agent.color, .35 + .6 * flare), 10);
-        text(col + 4, row, `${pad(bearing(angle), 3)}°·${pad(Math.round(reach / radius * 100))}`, shade(agent.color, .2 + .45 * flare), 10);
-        // Lock line from the centre while the contact is lit.
-        if (flare > .45) {
-          const n = Math.floor(reach / (cw * 2.2));
-          for (let s = 3; s < n - 1; s += 2) putAt(cx + Math.cos(angle) * s * cw * 2.2, cy + Math.sin(angle) * s * cw * 2.2, '.', shade(agent.color, flare * .5), 7);
-        }
+        const col = Math.floor(bx / cw), row = Math.floor(by / ch);
+        put(col, row, '●', shade(agent.color, .35 + .65 * flare), 12, flare > .35 ? 1 : 0);
+        text(col + 2, row, `${agent.code}-${pad(j + 1)}`, shade(agent.color, .25 + .5 * flare), 10);
       }
     });
   }
 
-  function box(title, right, lines, inner, tint) {
-    const head = `─ ${title} `;
-    const tail = right ? ` ${right} ─` : '─';
-    const top = '┌' + head + '─'.repeat(Math.max(1, inner - head.length - tail.length)) + tail + '┐';
-    const body = lines.map(([content, plainLength]) =>
-      `<span class="frame">│</span> ${content}${' '.repeat(Math.max(0, inner - 1 - plainLength))}<span class="frame">│</span>`);
-    return [`<span class="frame">${top}</span>`, ...body, `<span class="frame">└${'─'.repeat(inner)}┘</span>`].join('\n');
-  }
-  const line = (html) => [html, html.replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, '_').length];
-
-  function agentPanel(i) {
-    const n = counts[i];
-    const live = n > 0;
-    const up = live && since[i] !== null ? time - since[i] : 0;
-    const uptime = live ? `${pad(Math.floor(up / 3600))}:${pad(Math.floor(up / 60) % 60)}:${pad(Math.floor(up) % 60)}` : '--:--:--';
-    const wave = signal[i].map(v => live ? sparks[Math.min(sparks.length - 1, Math.floor(v * sparks.length))] : '─').join('');
-    const link = live ? Math.round(86 + 13 * signal[i][signal[i].length - 1]) : 0;
-    const bar = live ? '█'.repeat(Math.round(link / 10)).padEnd(10, '░') : '░'.repeat(10);
-    const status = live ? `<span class="on">▮ ONLINE</span>  ${escape(labels[i])}` : `<span class="dim">▯ STANDBY</span> ${escape(closedLabel)}`;
-    return box(agents[i].name, live ? pad(n) : '--', [
-      line(status),
-      line(`<span class="dim">UPTIME</span>  ${uptime}`),
-      line(`<span class="dim">SIGNAL</span>  ${live ? `<span class="on">${wave}</span>` : wave}`),
-      line(`<span class="dim">LINK</span>    ${bar} ${live ? pad(link, 3) + '%' : ' --%'}`),
-    ], 28);
-  }
-
-  function logPanelHTML() {
-    const shown = events.slice(-6);
-    const lines = shown.map(({stamp, text: what, tint}) =>
-      line(`<span class="dim">${stamp}</span> ${tint === null ? what : `<span class="t${tint}">${what}</span>`}`));
-    while (lines.length < 6) lines.unshift(line('<span class="dim">·</span>'));
-    return box('EVENT LOG', null, lines, 28);
-  }
-
-  function totalPanelHTML() {
-    const total = Math.min(99, counts.reduce((a, b) => a + b, 0));
-    const [tens, ones] = [Math.floor(total / 10), total % 10];
-    const big = digits[tens].map((r, k) => `${r}  ${digits[ones][k]}`);
-    const lines = big.map(r => line(`    <span class="big">${r}</span>`));
-    lines.push(line(''));
-    agents.forEach((agent, i) => {
-      const n = counts[i];
-      const cells = '▮'.repeat(Math.min(8, n)).padEnd(8, '·');
-      lines.push(line(`<span class="t${i}">${agent.code}</span> <span class="${n ? `t${i}` : 'dim'}">${cells}</span> ${n ? pad(n) : '--'}`));
-    });
-    return box('CONTACTS', null, lines, 18);
-  }
-
   function hud() {
-    const total = Math.floor(time);
-    clock.textContent = `T+${pad(Math.floor(total / 3600))}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`;
-    const azimuth = String(bearing(sweep)).padStart(3, '0');
-    readout.textContent = `AZM ${azimuth}°  RNG 100  SWEEP ${(1 / mix(4.6, 3.2, clamp(activity.reduce((a, b) => a + b, 0) / 4))).toFixed(2)}Hz  CONTACTS ${pad(counts.reduce((a, b) => a + b, 0))}`;
-    const update = (panel, html) => { if (panel.innerHTML !== html) panel.innerHTML = html; };
-    panels.forEach((panel, i) => {
-      panel.dataset.count = String(counts[i]);
-      update(panel, agentPanel(i));
+    legendItems.forEach((item, i) => {
+      const n = counts[i];
+      const up = n > 0 && since[i] !== null ? Math.floor(time - since[i]) : 0;
+      const uptime = `${pad(Math.floor(up / 3600))}:${pad(Math.floor(up / 60) % 60)}:${pad(up % 60)}`;
+      const html = n > 0
+        ? `● <b>${agents[i].name}</b> ${pad(n)} <i>${uptime}</i>`
+        : `○ ${agents[i].name} <i>--</i>`;
+      item.toggleAttribute('data-on', n > 0);
+      if (item.innerHTML !== html) item.innerHTML = html;
     });
-    update(logPanel, logPanelHTML());
-    update(totalPanel, totalPanelHTML());
-  }
-
-  function log(what, tint = null) {
-    const now = new Date();
-    events.push({stamp: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`, text: what, tint});
-    if (events.length > 30) events.shift();
-  }
-
-  function tick() {
-    const words = ['SYNC', 'ACK', 'HSK', 'TX', 'RX', 'PING', 'LOCK', 'SCAN', 'ECHO', 'IFF'];
-    let next = '';
-    for (let i = 0; i < 3; i++) {
-      const r = Math.random();
-      const k = Math.floor(Math.random() * 4);
-      next += r < .5 ? `0x${Math.floor(Math.random() * 65536).toString(16).toUpperCase().padStart(4, '0')}  `
-        : r < .78 ? `${words[Math.floor(Math.random() * words.length)]}  `
-        : `${agents[k].code}:${pad(counts[k])}  `;
-    }
-    tickerText = (next + tickerText).slice(0, 460);
-    ticker.textContent = tickerText;
   }
 
   function draw() {
@@ -402,10 +227,9 @@
     depths.fill(-Infinity);
     bright.fill(0);
     const glow = clamp(activity.reduce((sum, value) => sum + value, 0) / 4);
-    const boot = paused ? 1 : clamp(time / 1.3) ** .6;
-    const cx = width / 2, cy = height * .53;
-    const radius = Math.min(width * .24, height * .34);
-    background(cx, cy, radius);
+    const boot = paused ? 1 : clamp(time / 1.2) ** .6;
+    const cx = width / 2, cy = height * .5;
+    const radius = Math.min(width * .26, height * .34);
     scope(cx, cy, radius, boot, glow);
     contacts(cx, cy, radius, boot);
     context.clearRect(0, 0, width, height);
@@ -415,8 +239,7 @@
       context.fillStyle = colors[i];
       context.fillText(glyphs[i], (i % cols + .5) * cw, (Math.floor(i / cols) + .5) * ch);
     }
-    // Bloom: only the hot glyphs, drawn again with a soft shadow of their own colour.
-    context.shadowBlur = 7;
+    context.shadowBlur = 8;
     for (let i = 0; i < glyphs.length; i++) {
       if (!bright[i] || !glyphs[i]) continue;
       context.fillStyle = colors[i];
@@ -439,22 +262,10 @@
       const step = Math.min(elapsed / 1000, .09);
       time += step;
       const glow = clamp(activity.reduce((sum, value) => sum + value, 0) / 4);
-      sweep = turn(sweep + step * tau / mix(4.6, 3.2, glow));
+      sweep = turn(sweep + step * tau / mix(5, 3.6, glow));
       for (let i = 0; i < activity.length; i++) {
         const next = mix(activity[i], clamp(counts[i]), 1 - Math.exp(-step * 4));
         activity[i] = Math.abs(next - clamp(counts[i])) < .02 ? clamp(counts[i]) : next;
-      }
-      if (time >= nextSample) {
-        nextSample = time + .22;
-        signal.forEach((history, i) => {
-          history.shift();
-          const base = .25 + .45 * Math.abs(Math.sin(time * (1.3 + i * .4)));
-          history.push(counts[i] ? clamp(base + .3 * Math.random()) : 0);
-        });
-      }
-      if (time >= nextTick) {
-        nextTick = time + .14;
-        tick();
       }
       draw();
       previousFrame = now;
@@ -462,35 +273,22 @@
     schedule();
   }
 
-  window.setIdleScreen = ({counts: next, reduceMotion, accent: tint, defaultAccent, black, closed, zero, totalLabel, countLabels}) => {
+  window.setIdleScreen = ({counts: next, reduceMotion, accent: tint, defaultAccent}) => {
     const first = !configured;
     configured = true;
     setIdlePalette(sceneElement, tint, defaultAccent);
-    sceneElement.toggleAttribute('data-black', Boolean(black));
-    if (first) {
-      log('SYSTEM ONLINE');
-      log('SWEEP ACTIVE · RNG 100');
-    }
     next.forEach((count, i) => {
-      const before = first ? 0 : counts[i];
-      for (let j = before; j < count; j++) log(`${agents[i].code}-${pad(j + 1)} ACQUIRED`, i);
-      for (let j = before; j > count; j--) log(`${agents[i].code}-${pad(j)} LOST`, i);
       if (count > 0 && since[i] === null) since[i] = time;
       if (count === 0) since[i] = null;
     });
     counts = next;
-    labels = countLabels;
-    closedLabel = closed;
     paused = reduceMotion;
     if (paused || first) counts.forEach((count, i) => { activity[i] = clamp(count); });
     if (paused) previousFrame = 0;
     const total = counts.reduce((sum, count) => sum + count, 0);
-    summary.textContent = total === 0 ? zero : totalLabel;
-    if (first) {
-      for (let i = 0; i < 14; i++) tick();
-      signal.forEach(history => history.forEach((_, k) => { history[k] = .25 + .55 * Math.random(); }));
-      resize();
-    }
+    // English like the rest of the HUD, whatever the app's language.
+    summary.textContent = total === 0 ? 'NO ACTIVE AGENTS' : `${total} ${total === 1 ? 'PROCESS' : 'PROCESSES'}`;
+    if (first) resize();
     draw();
     schedule();
   };
