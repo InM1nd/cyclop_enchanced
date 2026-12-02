@@ -137,6 +137,11 @@ enum CyclopLogicCheck {
         expect(clients.ids == ["123456-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"], "Antigravity client ID scan stops at non-ID bytes")
         expect(clients.secrets == [fakeSecret], "Antigravity secret scan takes exactly 35 characters")
 
+        let remote = RemoteAgentScan.parse("motd noise\nagents claude=2 codex=1 cursor=0 opencode=0 gemini=3\n")
+        expect(remote?["claude"] == 2 && remote?["codex"] == 1 && remote?["gemini"] == 3, "Remote scan parses agent counts")
+        expect(RemoteAgentScan.parse("bash: sh: not found") == nil, "Remote scan rejects output without counts")
+        expect(RemoteAgentScan.hosts(in: " devbox, pc2 ") == ["devbox", "pc2"], "Remote hosts split on commas and spaces")
+
         expect(AppVersion.isNewer("v0.10.0", than: "0.9.0"), "0.10.0 newer than 0.9.0")
         expect(!AppVersion.isNewer("v0.7.0", than: "0.7.0"), "same version is not newer")
         expect(!AppVersion.isNewer("0.6.9", than: "0.7.0"), "older is not newer")

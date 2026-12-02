@@ -52,7 +52,7 @@ struct IdleScreenView: View {
                                     drawStars(context: context, size: size, t: t, accent: accent)
                                 case .portrait:
                                     drawPortrait(context: context, size: size, t: t, accent: accent)
-                                case .bioluminescence, .spectralKnot, .dendrites, .circuitBoard, .blackHole:
+                                case .bioluminescence, .spectralKnot, .dendrites, .circuitBoard, .blackHole, .radar:
                                     break
                                 }
                             }
@@ -62,6 +62,9 @@ struct IdleScreenView: View {
                             )
                         }
                     }
+                }
+                if !settings.style.showsAgents {
+                    agentBadge(accent: settings.accent)
                 }
             }
         }
@@ -711,6 +714,41 @@ struct IdleScreenView: View {
     }
 
     // MARK: - Chrome
+
+    /// Running agents for scenes that do not draw them: one quiet line in
+    /// the corner, lit per provider while it has a process.
+    private func agentBadge(accent: Color) -> some View {
+        let agents: [(String, Int)] = [
+            ("claude", sessions.claudeCount),
+            ("codex", sessions.codexCount),
+            ("cursor", sessions.cursorCount),
+            ("gemini", sessions.geminiCount),
+        ]
+        return HStack(spacing: 14) {
+            Text("agents \(agents.reduce(0) { $0 + $1.1 })")
+                .foregroundStyle(accent.opacity(0.55))
+            ForEach(agents, id: \.0) { name, count in
+                Text("\(count > 0 ? "▮" : "▯") \(name) \(count)")
+                    .foregroundStyle(accent.opacity(count > 0 ? 0.95 : 0.35))
+            }
+        }
+        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+        .monospacedDigit()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.55))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(accent.opacity(0.25), lineWidth: 1)
+                )
+        )
+        .padding(.top, 30)
+        .padding(.leading, 34)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .combine)
+    }
 
     private func hint(accent: Color, portraitResting: Double? = nil) -> some View {
         VStack(spacing: 6) {

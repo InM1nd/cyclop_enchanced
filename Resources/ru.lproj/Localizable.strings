@@ -28,6 +28,7 @@
 "Dendrites" = "Дендриты";
 "Circuit Board" = "Печатная плата";
 "Black Hole" = "Чёрная дыра";
+"Radar" = "Радар";
 "Process closed" = "Закрыт";
 "All processes closed" = "Нет запущенных процессов";
 "%d process" = "%d процесс";
@@ -284,3 +285,6 @@
 "The downloaded app is not the expected version" = "В образе не та версия";
 "The downloaded app is not signed by Cyclop" = "Образ подписан не Cyclop";
 "%@ failed" = "%@ завершился с ошибкой";
+"Remote agents (SSH)" = "Удалённые агенты (SSH)";
+"host, host…" = "хост, хост…";
+"SSH hosts from ~/.ssh/config, signed in by key. Agents running there count on the idle screen." = "SSH-хосты из ~/.ssh/config со входом по ключу. Агенты, запущенные там, учитываются на экране простоя.";

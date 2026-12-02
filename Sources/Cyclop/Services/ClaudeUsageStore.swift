@@ -111,8 +111,9 @@ final class ClaudeUsageStore: ObservableObject {
         }
         var (fresh, status) = await Self.fetchLive(token: token)
         // Only a rejected token is worth another look — going offline must
-        // not throw the cache away and send the next visit to Keychain.
-        if fresh == nil, status == 401 || status == 403 {
+        // not throw the cache away and send the next visit to Keychain. A
+        // token Claude Code has since rotated comes back 429, not 401.
+        if fresh == nil, status == 401 || status == 403 || status == 429 {
             UsageTokenCache.clearClaude()
             if let retry = await Self.token(), retry != token {
                 (fresh, _) = await Self.fetchLive(token: retry)

@@ -8,7 +8,7 @@ final class IdleScreenSettings: ObservableObject {
 
     enum Style: String, CaseIterable, Identifiable {
         case agents, matrix, stars, portrait
-        case bioluminescence, spectralKnot, dendrites, circuitBoard, blackHole
+        case bioluminescence, spectralKnot, dendrites, circuitBoard, blackHole, radar
 
         var id: String { rawValue }
 
@@ -23,6 +23,7 @@ final class IdleScreenSettings: ObservableObject {
             case .dendrites: "Dendrites"
             case .circuitBoard: "Circuit Board"
             case .blackHole: "Black Hole"
+            case .radar: "Radar"
             }
         }
 
@@ -37,6 +38,16 @@ final class IdleScreenSettings: ObservableObject {
             case .dendrites: "#DAA4C6"
             case .circuitBoard: "#A6D9A1"
             case .blackHole: "#FFA379"
+            case .radar: "#5EE6FF"
+            }
+        }
+
+        /// Whether the scene itself draws the running agents; the rest get a
+        /// small badge over them instead.
+        var showsAgents: Bool {
+            switch self {
+            case .agents, .dendrites, .circuitBoard, .blackHole, .radar: true
+            case .matrix, .stars, .portrait, .bioluminescence, .spectralKnot: false
             }
         }
 
@@ -48,6 +59,7 @@ final class IdleScreenSettings: ObservableObject {
             case .dendrites: .dendrite
             case .circuitBoard: .board
             case .blackHole: .blackhole
+            case .radar: .radar
             }
         }
     }

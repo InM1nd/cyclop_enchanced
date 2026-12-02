@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cyclop</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
+  .scene {
+    --mono: "SF Mono", Menlo, monospace;
+    --accent: #5ee6ff;
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    font-family: var(--mono);
+    background: radial-gradient(ellipse at 50% 52%, #0b2129, #071419 46%, #04090c 80%);
+  }
+  /* CRT: fine scanlines plus a vignette, above everything, never hit-tested. */
+  .scene::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background:
+      repeating-linear-gradient(to bottom, rgba(140, 240, 255, .035) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(0, 0, 0, .55) 100%);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud {
+    position: absolute; left: 3.4vw; right: 3.4vw; display: flex; justify-content: space-between; gap: 2em;
+    font-size: clamp(10px, 1.02vw, 17px); letter-spacing: .12em; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .hud.top { top: 3.2vh; color: #6fa9b4; }
+  .hud.top b { color: var(--accent); font-weight: 600; }
+  .hud.bottom { bottom: 3vh; color: #4f8590; font-size: clamp(9px, .9vw, 15px); }
+  .summary { color: #c9f6ff; }
+  .ticker { position: absolute; left: 0; right: 0; bottom: 7.4vh; overflow: hidden; white-space: pre;
+    font-size: clamp(8px, .78vw, 13px); letter-spacing: .14em; color: #2f6670; opacity: .8; }
+  .panel {
+    position: absolute; margin: 0; white-space: pre; user-select: none;
+    font: 500 clamp(9px, min(.92vw, 1.6vh), 16px)/1.22 var(--mono);
+    color: #5d8f99; font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 6px color-mix(in srgb, var(--tint) 30%, transparent);
+  }
+  .panel[data-corner="tl"] { top: 10vh; left: 3.4vw; }
+  .panel[data-corner="tr"] { top: 10vh; right: 3.4vw; }
+  .panel[data-corner="bl"] { bottom: 12vh; left: 3.4vw; }
+  .panel[data-corner="br"] { bottom: 12vh; right: 3.4vw; }
+  .panel .on { color: var(--tint); }
+  .panel .frame { color: color-mix(in srgb, var(--tint) 45%, #1d3a40); }
+  .panel[data-count="0"] .frame { color: #1f3b41; }
+  .panel[data-count="0"] { text-shadow: none; }
+</style>
+<script defer src="palette.js"></script>
+<script defer src="radar.js"></script>
+</head>
+<body>
+  <div class="scene">
+    <canvas aria-hidden="true"></canvas>
+    <div class="hud top">
+      <span><b>[◇]</b> CYCLOP // AGENT RADAR</span>
+      <span><span class="summary"></span>&nbsp;&nbsp;<span class="clock">T+00:00:00</span></span>
+    </div>
+    <div class="ticker" aria-hidden="true"></div>
+    <div class="hud bottom" aria-hidden="true">
+      <span class="readout"></span>
+      <span>SYS NOMINAL ▮ LINK SECURE ▮ CH-04</span>
+    </div>
+  </div>
+</body>
+</html>

@@ -24,6 +24,7 @@ struct SettingsPane: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var saveClipboardImages = NotchViewModel.saveClipboardImagesEnabled
     @State private var screenshotUsage: (files: Int, bytes: Int64) = (0, 0)
+    @AppStorage(ProcessMonitorStore.remoteHostsKey) private var remoteAgentHosts = ""
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -52,6 +53,9 @@ struct SettingsPane: View {
                                 set: { usageProviders.setEnabled(provider, $0) }
                             )
                         )
+                    }
+                    if !compact {
+                        remoteHostsRow
                     }
                 }
 
@@ -298,6 +302,30 @@ struct SettingsPane: View {
                     .fill(Theme.surface)
             )
         }
+    }
+
+    /// SSH aliases from `~/.ssh/config` whose running agents count too —
+    /// for agents a Tandem/T3 setup offloads to another machine.
+    private var remoteHostsRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "network")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 16)
+            Text(localized("Remote agents (SSH)"))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white)
+            Spacer(minLength: 8)
+            TextField(localized("host, host…"), text: $remoteAgentHosts)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 140)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .help(localized("SSH hosts from ~/.ssh/config, signed in by key. Agents running there count on the idle screen."))
     }
 
     private func toggleRow(symbol: String, title: String, isOn: Binding<Bool>) -> some View {

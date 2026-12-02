@@ -29,6 +29,7 @@
 "Dendrites" = "Dendrites";
 "Circuit Board" = "Circuit Board";
 "Black Hole" = "Black Hole";
+"Radar" = "Radar";
 "Process closed" = "Closed";
 "All processes closed" = "All processes closed";
 "%d process" = "%d process";
@@ -286,4 +287,6 @@
 "Preview red" = "Preview red";
 "Preview meeting" = "Preview meeting";
 "Jetsam" = "Pressure";
-
+"Remote agents (SSH)" = "Remote agents (SSH)";
+"host, host…" = "host, host…";
+"SSH hosts from ~/.ssh/config, signed in by key. Agents running there count on the idle screen." = "SSH hosts from ~/.ssh/config, signed in by key. Agents running there count on the idle screen.";

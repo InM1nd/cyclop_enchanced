@@ -2,12 +2,13 @@ import SwiftUI
 import WebKit
 
 enum IdleArtwork: String {
-    case jelly, knot, dendrite, board, blackhole
+    case jelly, knot, dendrite, board, blackhole, radar
 
     var page: String {
         switch self {
         case .jelly, .knot: "art"
         case .dendrite, .board, .blackhole: "network"
+        case .radar: "radar"
         }
     }
 }

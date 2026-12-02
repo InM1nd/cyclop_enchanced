@@ -1,3 +1,4 @@
+import CyclopLogic
 import Darwin
 import Foundation
 
@@ -27,7 +28,25 @@ final class ProcessMonitorStore: ObservableObject {
         var cursor = 0
         var opencode = 0
         var gemini = 0
+
+        mutating func add(_ remote: [String: Int]) {
+            claude += remote["claude"] ?? 0
+            codex += remote["codex"] ?? 0
+            cursor += remote["cursor"] ?? 0
+            opencode += remote["opencode"] ?? 0
+            gemini += remote["gemini"] ?? 0
+        }
     }
+
+    /// SSH host aliases whose agents count too (Settings → Usage). Empty: off.
+    static let remoteHostsKey = "remoteAgentHosts"
+    /// Remote counts by host, with when they were read. SSH runs at most this
+    /// often and a silent host is forgotten after `remoteForgetAfter`, so a
+    /// slow or offline machine never stalls or blanks the local counts.
+    private var remote: [String: (counts: [String: Int], at: Date)] = [:]
+    private var remoteInFlight: Set<String> = []
+    private static let remoteInterval: TimeInterval = 15
+    private static let remoteForgetAfter: TimeInterval = 60
 
     private var timer: Timer?
     /// Frequent enough that starting a session in another window shows up
@@ -52,13 +71,64 @@ final class ProcessMonitorStore: ObservableObject {
 
     func reload() {
         Task {
-            let counts = await Self.scan()
+            var counts = await Self.scan()
+            let now = Date()
+            for (_, entry) in remote where now.timeIntervalSince(entry.at) < Self.remoteForgetAfter {
+                counts.add(entry.counts)
+            }
             claudeCount = counts.claude
             codexCount = counts.codex
             cursorCount = counts.cursor
             opencodeCount = counts.opencode
             geminiCount = counts.gemini
         }
+        refreshRemote()
+    }
+
+    private func refreshRemote() {
+        let hosts = RemoteAgentScan.hosts(in: UserDefaults.standard.string(forKey: Self.remoteHostsKey) ?? "")
+        remote = remote.filter { hosts.contains($0.key) }
+        for host in hosts where !remoteInFlight.contains(host) {
+            if let last = remote[host]?.at, Date().timeIntervalSince(last) < Self.remoteInterval { continue }
+            remoteInFlight.insert(host)
+            Task {
+                let counts = await Self.scanRemote(host: host)
+                remoteInFlight.remove(host)
+                guard let counts else { return }
+                let changed = remote[host]?.counts != counts
+                remote[host] = (counts, Date())
+                if changed { reload() }
+            }
+        }
+    }
+
+    /// `ssh host sh -s` with the script on stdin. BatchMode never prompts; a
+    /// shared control connection keeps the 15-second polls from paying for a
+    /// handshake each time.
+    private static nonisolated func scanRemote(host: String) async -> [String: Int]? {
+        await Task.detached(priority: .utility) {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            task.arguments = [
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
+                "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/cyclop-ssh-%C", "-o", "ControlPersist=120",
+                "--", host, "sh", "-s",
+            ]
+            let input = Pipe(), output = Pipe()
+            task.standardInput = input
+            task.standardOutput = output
+            task.standardError = FileHandle.nullDevice
+            guard (try? task.run()) != nil else { return nil }
+            input.fileHandleForWriting.write(Data(RemoteAgentScan.script.utf8))
+            try? input.fileHandleForWriting.close()
+            let watchdog = DispatchWorkItem { if task.isRunning { task.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: watchdog)
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            watchdog.cancel()
+            guard task.terminationStatus == 0 else { return nil }
+            return RemoteAgentScan.parse(String(decoding: data, as: UTF8.self))
+        }.value
     }
 
     private static nonisolated func scan() async -> Counts {

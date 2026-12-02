@@ -1,11 +1,10 @@
 import CyclopLogic
 import Foundation
 
-/// Codex has no standalone "check my quota" endpoint the way Claude does —
-/// the rate-limit snapshot only ever comes back as a side effect of an actual
-/// turn, embedded in the CLI's own local session log. So this is read
-/// straight from that log instead: the same number the Codex TUI itself
-/// would be showing, as of the last time Codex was actually used.
+/// The account's live windows come from ChatGPT's `wham/usage`, the same
+/// endpoint Codex's `/status` asks. When it cannot be reached, the CLI's own
+/// local session log is the fallback: the number the Codex TUI would show as
+/// of the last turn run on this Mac.
 struct CodexUsageWindow: Decodable {
     let usedPercent: Double?
     let windowMinutes: Int?
@@ -45,6 +44,26 @@ private struct CodexAuthFile: Decodable {
         let accountId: String?
     }
     let tokens: Tokens?
+}
+
+/// `wham/usage`: account-wide, so it stays current while Codex runs on
+/// another machine and this Mac's session logs go quiet.
+private struct CodexLiveUsage: Decodable {
+    struct Window: Decodable {
+        let usedPercent: Double?
+        let limitWindowSeconds: Int?
+        let resetAt: Int?
+
+        var window: CodexUsageWindow {
+            CodexUsageWindow(usedPercent: usedPercent, windowMinutes: limitWindowSeconds.map { $0 / 60 }, resetsAt: resetAt)
+        }
+    }
+    struct RateLimit: Decodable {
+        let primaryWindow: Window?
+        let secondaryWindow: Window?
+    }
+    let rateLimit: RateLimit?
+    let credits: CodexCredits?
 }
 
 private struct CodexResetCredit: Decodable {
@@ -92,12 +111,17 @@ final class CodexUsageStore: ObservableObject {
         if !force, let lastFetch, Date().timeIntervalSince(lastFetch) < Self.minRefetchInterval { return }
         lastFetch = Date()
         Task {
-            async let localResult = Self.loadLatest()
+            async let liveResult = Self.fetchLive()
             async let resetOutcome = Self.fetchLimitResets()
 
-            let result = await localResult
-            self.snapshot = result?.snapshot
-            self.asOf = result?.asOf
+            if let live = await liveResult {
+                self.snapshot = live
+                self.asOf = Date()
+            } else {
+                let result = await Self.loadLatest()
+                self.snapshot = result?.snapshot
+                self.asOf = result?.asOf
+            }
 
             switch await resetOutcome {
             case .loaded(let summary):
@@ -121,9 +145,8 @@ final class CodexUsageStore: ObservableObject {
         return (token, auth.tokens?.accountId)
     }
 
-    private static nonisolated func fetchLimitResets() async -> CodexResetFetchOutcome {
-        guard let auth = readAuth() else { return .noCredentials }
-        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!)
+    private static nonisolated func request(_ path: String, auth: (accessToken: String, accountId: String?)) -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/\(path)")!)
         request.timeoutInterval = 5
         request.setValue("Bearer \(auth.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("codex-cli", forHTTPHeaderField: "User-Agent")
@@ -131,7 +154,25 @@ final class CodexUsageStore: ObservableObject {
         if let accountId = auth.accountId, !accountId.isEmpty {
             request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        return request
+    }
+
+    /// Nil on any failure, so the local session log can stand in.
+    private static nonisolated func fetchLive() async -> CodexRateLimits? {
+        guard let auth = readAuth(),
+              let (data, response) = try? await URLSession.shared.data(for: request("usage", auth: auth)),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let usage = try? decoder.decode(CodexLiveUsage.self, from: data),
+              let limits = usage.rateLimit,
+              limits.primaryWindow != nil || limits.secondaryWindow != nil else { return nil }
+        return CodexRateLimits(primary: limits.primaryWindow?.window, secondary: limits.secondaryWindow?.window, credits: usage.credits)
+    }
+
+    private static nonisolated func fetchLimitResets() async -> CodexResetFetchOutcome {
+        guard let auth = readAuth() else { return .noCredentials }
+        guard let (data, response) = try? await URLSession.shared.data(for: request("rate-limit-reset-credits", auth: auth)),
               let http = response as? HTTPURLResponse else { return .failure }
         if http.statusCode == 401 || http.statusCode == 403 { return .noCredentials }
         guard http.statusCode == 200 else { return .failure }
