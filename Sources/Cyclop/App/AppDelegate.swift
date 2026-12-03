@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller = NotchController()
         controller?.install()
         installStatusItem()
+        // Created now, not on first open: the System screen gathers history
+        // in the background while it is the chosen idle screen.
+        _ = IdleScreenController.shared
     }
 
     func applicationWillTerminate(_ notification: Notification) {

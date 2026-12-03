@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import QuartzCore
 
@@ -95,11 +96,16 @@ final class IdleScreenController: NSObject {
     private var session: IdleScreenSession?
     private var hideWork: DispatchWorkItem?
     private var isClosing = false
+    private var styleWatch: AnyCancellable?
 
     private(set) var isActive = false
 
     private override init() {
         super.init()
+        styleWatch = IdleScreenSettings.shared.$style.sink { [weak self] style in
+            guard let self, !self.isActive else { return }
+            self.stats.setRate(style == .system ? .background : .off)
+        }
     }
 
     func toggle() {
@@ -122,7 +128,7 @@ final class IdleScreenController: NSObject {
 
         sessions.setActive(true)
         sessions.reload()
-        stats.setActive(IdleScreenSettings.shared.style == .system)
+        stats.setRate(IdleScreenSettings.shared.style == .system ? .live : .off)
 
         let session = IdleScreenSession()
         self.session = session
@@ -356,7 +362,7 @@ final class IdleScreenController: NSObject {
         content = nil
         session = nil
         sessions.setActive(false)
-        stats.setActive(false)
+        stats.setRate(IdleScreenSettings.shared.style == .system ? .background : .off)
         stopDisplayCaffeinate()
         isActive = false
         isClosing = false

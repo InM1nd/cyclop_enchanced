@@ -4,12 +4,48 @@ import Foundation
 
 /// Vitals for the System idle screen: this Mac, sampled locally, and every
 /// remote agent host (Settings → Usage), read over the same SSH control
-/// connection the agent scan uses. Runs only while that screen is up.
+/// connection the agent scan uses. Samples every couple of seconds while
+/// that screen is up, and slowly in the background while it is the chosen
+/// screen, so its graphs open already full.
 @MainActor
 final class SystemStatsStore: ObservableObject {
     struct Host: Equatable {
         var stats: HostStats
         var online: Bool
+        var series = Series()
+    }
+
+    /// Recent samples for the graphs, with when each was taken. Kept here
+    /// rather than in the page, so reopening the screen picks up where it
+    /// left off.
+    struct Series: Equatable {
+        static let keep: TimeInterval = 12 * 60
+        var times: [Double] = []
+        var cpu: [Double] = []
+        var netIn: [Double] = []
+        var netOut: [Double] = []
+
+        mutating func add(_ stats: HostStats, at date: Date = Date()) {
+            let now = date.timeIntervalSince1970
+            times.append(now)
+            cpu.append(stats.cpu)
+            netIn.append(stats.netIn)
+            netOut.append(stats.netOut)
+            let stale = times.prefix { now - $0 > Self.keep }.count
+            if stale > 0 {
+                times.removeFirst(stale)
+                cpu.removeFirst(stale)
+                netIn.removeFirst(stale)
+                netOut.removeFirst(stale)
+            }
+        }
+    }
+
+    enum Rate {
+        case off, background, live
+
+        var local: TimeInterval { self == .live ? 2 : 10 }
+        var remote: TimeInterval { self == .live ? 3 : 10 }
     }
 
     @Published private(set) var hosts: [Host] = []
@@ -17,20 +53,22 @@ final class SystemStatsStore: ObservableObject {
     private var local: HostStats?
     private var remote: [String: (stats: HostStats, at: Date)] = [:]
     private var remoteInFlight: Set<String> = []
+    private var series: [String: Series] = [:]
     private var previousTicks: [[UInt64]] = []
     private var previousNet: (bytesIn: UInt64, bytesOut: UInt64, at: Date)?
     private var timer: Timer?
 
-    private static let interval: TimeInterval = 2
-    private static let remoteInterval: TimeInterval = 3
-    private static let remoteOfflineAfter: TimeInterval = 20
+    private var rate = Rate.off
+    private static let remoteOfflineAfter: TimeInterval = 30
 
-    func setActive(_ active: Bool) {
+    func setRate(_ next: Rate) {
+        guard next != rate else { return }
+        rate = next
         timer?.invalidate()
         timer = nil
-        guard active else { return }
+        guard next != .off else { return }
         tick()
-        let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: next.local, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -42,12 +80,15 @@ final class SystemStatsStore: ObservableObject {
         let hosts = RemoteAgentScan.hosts(in: UserDefaults.standard.string(forKey: ProcessMonitorStore.remoteHostsKey) ?? "")
         remote = remote.filter { hosts.contains($0.key) }
         for host in hosts where !remoteInFlight.contains(host) {
-            if let last = remote[host]?.at, Date().timeIntervalSince(last) < Self.remoteInterval { continue }
+            if let last = remote[host]?.at, Date().timeIntervalSince(last) < rate.remote - 0.5 { continue }
             remoteInFlight.insert(host)
             Task {
                 let stats = await Self.scanRemote(host: host)
                 remoteInFlight.remove(host)
-                if let stats { remote[host] = (stats, Date()) }
+                if let stats {
+                    remote[host] = (stats, Date())
+                    series[host, default: Series()].add(stats)
+                }
                 publish(hosts: hosts)
             }
         }
@@ -56,13 +97,13 @@ final class SystemStatsStore: ObservableObject {
 
     private func publish(hosts names: [String]) {
         var next: [Host] = []
-        if let local { next.append(Host(stats: local, online: true)) }
+        if let local { next.append(Host(stats: local, online: true, series: series[local.name] ?? Series())) }
         let now = Date()
         for name in names {
             if let entry = remote[name] {
                 var stats = entry.stats
                 stats.name = name
-                next.append(Host(stats: stats, online: now.timeIntervalSince(entry.at) < Self.remoteOfflineAfter))
+                next.append(Host(stats: stats, online: now.timeIntervalSince(entry.at) < Self.remoteOfflineAfter, series: series[name] ?? Series()))
             } else {
                 next.append(Host(stats: HostStats(name: name), online: false))
             }
@@ -75,7 +116,8 @@ final class SystemStatsStore: ObservableObject {
     private func sampleLocal() {
         var stats = HostStats(name: Host.localName)
         let ticks = Self.coreTicks()
-        if ticks.count == previousTicks.count {
+        let measured = ticks.count == previousTicks.count
+        if measured {
             stats.cores = zip(previousTicks, ticks).map { old, new in
                 let busy = Double((new[0] &+ new[1] &+ new[3]) &- (old[0] &+ old[1] &+ old[3]))
                 let total = busy + Double(new[2] &- old[2])
@@ -110,6 +152,7 @@ final class SystemStatsStore: ObservableObject {
         stats.uptime = ProcessInfo.processInfo.systemUptime
         stats.processes = local?.processes ?? []
         local = stats
+        if measured { series[stats.name, default: Series()].add(stats) }
 
         Task {
             let processes = await Self.topProcesses()
@@ -239,6 +282,10 @@ extension SystemStatsStore.Host {
             "diskTotal": stats.diskTotal,
             "load": stats.load,
             "uptime": stats.uptime.rounded(),
+            "historyTimes": series.times.map { ($0 * 10).rounded() / 10 },
+            "cpuHistory": series.cpu.map { ($0 * 1000).rounded() / 1000 },
+            "netInHistory": series.netIn.map { $0.rounded() },
+            "netOutHistory": series.netOut.map { $0.rounded() },
             "procs": stats.processes.map { ["name": $0.name, "cpu": ($0.cpu * 10).rounded() / 10, "mem": $0.memory] },
         ]
     }
