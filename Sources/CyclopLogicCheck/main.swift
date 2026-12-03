@@ -224,6 +224,31 @@ enum CyclopLogicCheck {
             "active(at:) drops newly expired grant"
         )
 
+        let systemOutput = """
+        host box
+        hz 100
+        a cpu  100 0 100 800 0 0 0 0 0 0
+        a cpu0 50 0 50 400 0 0 0 0 0 0
+        a cpu1 50 0 50 400 0 0 0 0 0 0
+        b cpu  200 0 150 850 0 0 0 0 0 0
+        b cpu0 140 0 60 400 0 0 0 0 0 0
+        b cpu1 60 0 90 450 0 0 0 0 0 0
+        net 1000 500 3000 1500
+        mem 1000 250 400 100
+        disk 2000 500
+        load 0.5 0.4 0.3
+        uptime 120.5
+        proc 50 4096 node server
+        end
+        """
+        let system = RemoteSystemScan.parse(systemOutput)
+        expect(system?.name == "box" && system?.cores.count == 2, "system scan reads host and cores")
+        expect(system?.cores.first == 1 && system?.cores.last == 0.5, "system scan core busy share")
+        expect(system?.netIn == 2000 && system?.netOut == 1000, "system scan net rate over one second")
+        expect(system?.memoryUsed == 750 * 1024 && system?.swapUsed == 300 * 1024, "system scan memory and swap")
+        expect(system?.processes.first == HostStats.Process(name: "node server", cpu: 50, memory: 4096), "system scan process share")
+        expect(RemoteSystemScan.parse("host box\nhz 100") == nil, "system scan needs the end marker")
+
         if failed > 0 {
             FileHandle.standardError.write(Data("\(failed) checks failed\n".utf8))
             exit(1)

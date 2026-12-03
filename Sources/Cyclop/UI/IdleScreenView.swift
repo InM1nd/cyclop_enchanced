@@ -3,6 +3,7 @@ import SwiftUI
 /// Full-screen ASCII idle. Style + accent come from `IdleScreenSettings`.
 struct IdleScreenView: View {
     @ObservedObject var sessions: ProcessMonitorStore
+    @ObservedObject var stats: SystemStatsStore
     @ObservedObject var settings: IdleScreenSettings
     @ObservedObject var session: IdleScreenSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,6 +34,7 @@ struct IdleScreenView: View {
                             defaultAccent: settings.style.defaultHex,
                             reduceMotion: reduceMotion,
                             black: settings.blackBackground,
+                            hosts: artwork == .system ? stats.hosts.map(\.json) : [],
                             onReady: { session.markReady() }
                         )
                         .accessibilityLabel(localized(settings.style.titleKey))
@@ -53,7 +55,7 @@ struct IdleScreenView: View {
                                     drawStars(context: context, size: size, t: t, accent: accent)
                                 case .portrait:
                                     drawPortrait(context: context, size: size, t: t, accent: accent)
-                                case .bioluminescence, .spectralKnot, .dendrites, .circuitBoard, .blackHole, .radar:
+                                case .bioluminescence, .spectralKnot, .dendrites, .circuitBoard, .blackHole, .radar, .system:
                                     break
                                 }
                             }

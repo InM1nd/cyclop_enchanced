@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cyclop</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
+  .scene {
+    --mono: "SF Mono", Menlo, monospace;
+    --accent: #7df0b0; --hot: #ff7a6b; --warm: #ffd27a;
+    --text: #c9f5dc; --dim: #3f6b55; --line: #24443a;
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    font-family: var(--mono); color: var(--text);
+    font-variant-numeric: tabular-nums;
+    background: radial-gradient(ellipse at 50% 40%, #0c2019, #06110d 50%, #030806 88%);
+  }
+  html[data-black] .scene { background: #000; }
+  .scene::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(150, 255, 200, .02) 0 1px, transparent 1px 3px);
+  }
+  .top {
+    position: absolute; left: 4vw; right: 4vw; top: 4vh;
+    display: flex; justify-content: space-between; gap: 2em; white-space: nowrap;
+    font-size: clamp(10px, .95vw, 16px); letter-spacing: .16em; color: var(--dim);
+  }
+  .top b { color: var(--accent); font-weight: 600; }
+  .agents span { margin-left: 1.4em; }
+  .agents span[data-on] { color: var(--accent); }
+  .clock { color: var(--text); }
+  .hosts {
+    position: absolute; left: 4vw; right: 4vw; top: 10vh; bottom: 11vh;
+    display: grid; grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 2.2vw;
+  }
+  fieldset {
+    margin: 0; min-width: 0; min-height: 0; padding: .6em 1.1em 1em;
+    border: 1px solid var(--line); border-radius: 8px;
+    display: flex; flex-direction: column; gap: .55em;
+    font-size: clamp(10px, .9vw, 16px); line-height: 1.25;
+  }
+  legend { padding: 0 .6em; letter-spacing: .14em; color: var(--accent); font-weight: 600; white-space: nowrap; }
+  legend i { font-style: normal; font-weight: 400; color: var(--dim); margin-left: 1em; }
+  fieldset[data-off] legend { color: var(--dim); }
+  pre { margin: 0; font: inherit; white-space: pre; overflow: hidden; }
+  .row { display: flex; gap: 1em; white-space: nowrap; align-items: baseline; }
+  .row .label { width: 4.2ch; color: var(--dim); letter-spacing: .08em; flex: none; }
+  .row .value { margin-left: auto; text-align: right; min-width: 19ch; }
+  .meter { overflow: hidden; flex: 1 1 0; min-width: 0; letter-spacing: -.05em; }
+  .graph { flex: 1 1 0; min-height: 3em; line-height: 1.05; }
+  .net { flex: 0 0 auto; line-height: 1.05; }
+  .cores { display: flex; align-items: flex-end; gap: 3px; height: 2.4em; flex: none; }
+  .core { flex: 1 1 0; max-width: 1.6em; height: 100%; background: var(--line); border-radius: 1px; position: relative; overflow: hidden; }
+  .core i { position: absolute; left: 0; right: 0; bottom: 0; }
+  .sub { color: var(--dim); }
+  .procs { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 1.6em; }
+  .procs span:nth-child(3n+1) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .procs span:nth-child(3n+2), .procs span:nth-child(3n) { text-align: right; }
+  .procs .head { color: var(--dim); letter-spacing: .08em; }
+  .off { margin: auto; color: var(--dim); letter-spacing: .14em; }
+  .ruler { position: absolute; visibility: hidden; white-space: pre; }
+</style>
+<script defer src="palette.js"></script>
+<script defer src="system.js"></script>
+</head>
+<body>
+  <div class="scene">
+    <div class="top">
+      <span><b>◇</b> CYCLOP · SYSTEM</span>
+      <span class="agents"></span>
+      <span class="clock"></span>
+    </div>
+    <div class="hosts"></div>
+  </div>
+</body>
+</html>

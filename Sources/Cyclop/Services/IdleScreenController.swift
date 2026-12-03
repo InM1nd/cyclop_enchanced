@@ -91,6 +91,7 @@ final class IdleScreenController: NSObject {
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
     private let sessions = ProcessMonitorStore()
+    private let stats = SystemStatsStore()
     private var session: IdleScreenSession?
     private var hideWork: DispatchWorkItem?
     private var isClosing = false
@@ -121,6 +122,7 @@ final class IdleScreenController: NSObject {
 
         sessions.setActive(true)
         sessions.reload()
+        stats.setActive(IdleScreenSettings.shared.style == .system)
 
         let session = IdleScreenSession()
         self.session = session
@@ -155,6 +157,7 @@ final class IdleScreenController: NSObject {
         let hosting = NSHostingView(
             rootView: IdleScreenView(
                 sessions: sessions,
+                stats: stats,
                 settings: IdleScreenSettings.shared,
                 session: session
             )
@@ -353,6 +356,7 @@ final class IdleScreenController: NSObject {
         content = nil
         session = nil
         sessions.setActive(false)
+        stats.setActive(false)
         stopDisplayCaffeinate()
         isActive = false
         isClosing = false

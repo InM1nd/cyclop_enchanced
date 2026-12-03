@@ -2,13 +2,14 @@ import SwiftUI
 import WebKit
 
 enum IdleArtwork: String {
-    case jelly, knot, dendrite, board, blackhole, radar
+    case jelly, knot, dendrite, board, blackhole, radar, system
 
     var page: String {
         switch self {
         case .jelly, .knot: "art"
         case .dendrite, .board, .blackhole: "network"
         case .radar: "radar"
+        case .system: "system"
         }
     }
 }
@@ -22,6 +23,8 @@ struct IdleArtworkView: NSViewRepresentable {
     let defaultAccent: String
     let reduceMotion: Bool
     var black = false
+    /// Machine vitals for the System page (`SystemStatsStore.Host.json`).
+    var hosts: [[String: Any]] = []
     /// Called once the page has drawn its first state, so the overlay can
     /// fade in something real instead of a page still loading.
     var onReady: () -> Void = {}
@@ -71,6 +74,7 @@ struct IdleArtworkView: NSViewRepresentable {
                 "defaultAccent": view.defaultAccent,
                 "reduceMotion": view.reduceMotion,
                 "black": view.black,
+                "hosts": view.hosts,
                 "closed": localized("Process closed"),
                 "zero": localized("All processes closed"),
                 "totalLabel": localized(total == 1 ? "%d process" : "%d processes", total),

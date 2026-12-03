@@ -8,7 +8,7 @@ final class IdleScreenSettings: ObservableObject {
 
     enum Style: String, CaseIterable, Identifiable {
         case agents, matrix, stars, portrait
-        case bioluminescence, spectralKnot, dendrites, circuitBoard, blackHole, radar
+        case bioluminescence, spectralKnot, dendrites, circuitBoard, blackHole, radar, system
 
         var id: String { rawValue }
 
@@ -24,6 +24,7 @@ final class IdleScreenSettings: ObservableObject {
             case .circuitBoard: "Circuit Board"
             case .blackHole: "Black Hole"
             case .radar: "Radar"
+            case .system: "System"
             }
         }
 
@@ -39,6 +40,7 @@ final class IdleScreenSettings: ObservableObject {
             case .circuitBoard: "#A6D9A1"
             case .blackHole: "#FFA379"
             case .radar: "#5EE6FF"
+            case .system: "#7DF0B0"
             }
         }
 
@@ -46,7 +48,7 @@ final class IdleScreenSettings: ObservableObject {
         /// small badge over them instead.
         var showsAgents: Bool {
             switch self {
-            case .agents, .dendrites, .circuitBoard, .blackHole, .radar: true
+            case .agents, .dendrites, .circuitBoard, .blackHole, .radar, .system: true
             case .matrix, .stars, .portrait, .bioluminescence, .spectralKnot: false
             }
         }
@@ -60,6 +62,7 @@ final class IdleScreenSettings: ObservableObject {
             case .circuitBoard: .board
             case .blackHole: .blackhole
             case .radar: .radar
+            case .system: .system
             }
         }
     }
