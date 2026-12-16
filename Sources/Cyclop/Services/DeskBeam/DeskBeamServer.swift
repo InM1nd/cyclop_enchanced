@@ -3,9 +3,10 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// DeskBeam wire protocol v2.1, Mac side: one WebSocket listener for both the
-/// control channel (pairing, auth, stream start/stop) and the video channel
-/// (HEVC or H.264 access units and PCM audio out, remote input in), advertised over
+/// DeskBeam wire protocol v2.2, Mac side: one WebSocket listener for the
+/// control channel (pairing, auth, stream start/stop), the video channel
+/// (HEVC or H.264 access units out, remote input in) and the optional audio
+/// channel (PCM out; on the video channel when absent), advertised over
 /// Bonjour so the Windows tray agent finds the Mac without typing an address.
 ///
 /// Every connection is opened by Windows, so the Windows firewall never asks.
@@ -81,6 +82,9 @@ final class DeskBeamServer: @unchecked Sendable {
     private var connections: [ObjectIdentifier: Connection] = [:]
     private var control: Connection?
     private var video: Connection?
+    /// The viewer's dedicated sound socket (protocol §4), so audio never
+    /// queues behind a large keyframe. Older viewers never open one.
+    private var audio: Connection?
 
     private var pairingCode: String?
     private var pairingExpiresAt = Date.distantPast
@@ -99,7 +103,7 @@ final class DeskBeamServer: @unchecked Sendable {
     private var fps = 60
 
     private final class Connection {
-        enum Role { case unknown, control, video }
+        enum Role { case unknown, control, video, audio }
         let nw: NWConnection
         var role = Role.unknown
         var client: Client?
@@ -143,7 +147,14 @@ final class DeskBeamServer: @unchecked Sendable {
             connections.removeAll()
             control = nil
             video = nil
+            audio = nil
         }
+    }
+
+    /// The PC's link right now: Ethernet, or a USB-C/Thunderbolt bridge,
+    /// gets the higher bitrate; Wi-Fi and anything else the lower one.
+    var isWiredConnection: Bool {
+        queue.sync { control?.nw.currentPath?.usesInterfaceType(.wiredEthernet) == true }
     }
 
     private func listen(on port: UInt16?) {
@@ -153,6 +164,8 @@ final class DeskBeamServer: @unchecked Sendable {
         tcp.noDelay = true
         let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.allowLocalEndpointReuse = true
+        // Wi-Fi WMM video access category; accepted connections inherit it.
+        parameters.serviceClass = .interactiveVideo
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = 4 << 20
@@ -223,6 +236,7 @@ final class DeskBeamServer: @unchecked Sendable {
             video = nil
             emit(.videoDisconnected)
         }
+        if audio === connection { audio = nil }
     }
 
     private func receive(on connection: Connection) {
@@ -254,6 +268,7 @@ final class DeskBeamServer: @unchecked Sendable {
             switch message["role"] as? String {
             case "control": helloControl(message, on: connection)
             case "video": helloVideo(message, on: connection)
+            case "audio": helloAudio(message, on: connection)
             default: drop(connection)
             }
         case .control:
@@ -271,6 +286,9 @@ final class DeskBeamServer: @unchecked Sendable {
             default:
                 break
             }
+        case .audio:
+            // Send-only: nothing the viewer says here is acted on.
+            break
         }
     }
 
@@ -402,6 +420,15 @@ final class DeskBeamServer: @unchecked Sendable {
         emit(.keyframeNeeded)
     }
 
+    private func helloAudio(_ message: [String: Any], on connection: Connection) {
+        guard let token = sessionToken, control != nil,
+              DeskBeamAuth.constantTimeEquals(message["sessionToken"] as? String ?? "", token)
+        else { return drop(connection) }
+        connection.role = .audio
+        if let old = audio, old !== connection { drop(old) }
+        audio = connection
+    }
+
     // MARK: - Pairing
 
     private var pairingIsActive: Bool { pairingCode != nil && Date() < pairingExpiresAt }
@@ -490,6 +517,7 @@ final class DeskBeamServer: @unchecked Sendable {
             self.videoConfig = nil
             if notifyPeer, let control = self.control { self.send(["type": "stream_stop"], on: control) }
             if let video = self.video { self.drop(video) }
+            if let audio = self.audio { self.drop(audio) }
         }
     }
 
@@ -555,19 +583,21 @@ final class DeskBeamServer: @unchecked Sendable {
 
     /// One audio packet. Counted on its own, never against video's frames:
     /// a burst of big frames (fast motion) must not cut the sound. Dropped
-    /// only when audio itself is that far behind, or before any picture has
-    /// gone out — late sound is worse than a gap.
+    /// only when audio itself is that far behind — late sound is worse than
+    /// a gap. On the audio socket when the viewer opened one; else on the
+    /// video socket (v1.0/v1.1 viewers), and only once a picture has gone out.
     func sendAudio(_ packet: Data) {
         queue.async {
-            guard self.audioEnabled, let video = self.video, video.sentConfig != nil,
-                  video.audioInFlight < Self.maxAudioInFlight else { return }
-            video.audioInFlight += 1
+            guard self.audioEnabled,
+                  let target = self.audio ?? self.video.flatMap({ $0.sentConfig != nil ? $0 : nil }),
+                  target.audioInFlight < Self.maxAudioInFlight else { return }
+            target.audioInFlight += 1
             let context = NWConnection.ContentContext(
                 identifier: "audio",
                 metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]
             )
-            video.nw.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed { [weak video] _ in
-                video?.audioInFlight -= 1
+            target.nw.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed { [weak target] _ in
+                target?.audioInFlight -= 1
             })
         }
     }

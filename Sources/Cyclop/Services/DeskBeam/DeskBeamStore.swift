@@ -65,6 +65,8 @@ final class DeskBeamStore: ObservableObject {
             refreshPermissions()
             guard isStreaming, controlEnabled != oldValue else { return }
             if !controlEnabled { input.reset() }
+            // The PC draws its own pointer while it controls: none in the picture.
+            capture.setCursorInVideo(!controlEnabled)
             server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
         }
     }
@@ -270,6 +272,10 @@ final class DeskBeamStore: ObservableObject {
         let matching = mirroredSourceID != nil
         let token = DeskBeamAuth.randomHex(bytes: 16)
         let audio = audioEnabled
+        let control = controlEnabled
+        let wired = server.isWiredConnection
+        let bitrate = wired ? DeskBeamCapture.wiredBitrate : DeskBeamCapture.wirelessBitrate
+        NSLog("Cyclop: DeskBeam link wired=%d, HEVC %ld Mbps", wired ? 1 : 0, bitrate / 1_000_000)
         let rate = fps
         isStreaming = true
         activity = ProcessInfo.processInfo.beginActivity(
@@ -290,7 +296,7 @@ final class DeskBeamStore: ObservableObject {
                 do {
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, waitForDisplay: mode == .extend || matching
+                        hevc: client.supportsHEVC, showsCursor: !control, bitrate: bitrate, waitForDisplay: mode == .extend || matching
                     )
                 } catch where matching && isStreaming && mirroredSourceID != nil {
                     // Match PC would not capture: a plain mirror, never no share.
@@ -300,7 +306,7 @@ final class DeskBeamStore: ObservableObject {
                     // Waited for: the screen rejoins the list once unmirrored.
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, waitForDisplay: true
+                        hevc: client.supportsHEVC, showsCursor: !control, bitrate: bitrate, waitForDisplay: true
                     )
                 }
                 // Stopped while the capture was still spinning up.
@@ -314,6 +320,7 @@ final class DeskBeamStore: ObservableObject {
                 )
                 // Switched while starting: the capture took the old value.
                 if audioEnabled != audio { capture.setAudio(audioEnabled) }
+                if controlEnabled != control { capture.setCursorInVideo(!controlEnabled) }
             } catch {
                 guard isStreaming else { return }
                 lastError = error.localizedDescription

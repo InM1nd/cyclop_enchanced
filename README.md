@@ -65,7 +65,25 @@ previously installed **Cyclop Gemini Usage**, remove it from
 
 ![The Usage tab: Claude, Codex, Cursor and Antigravity limits](docs/usage.png)
 
+## Focus and memory
+
+**Pomodoro** runs focus and break timers from the notch. While a session is
+running the collapsed island carries the phase colour — coral for focus, green
+for a break, blue for a long break — so the timer is readable without opening
+the panel.
+
+![The Pomodoro tab with a focus session running and the coral rim, plus the collapsed notch in each phase colour](docs/pomodoro.png)
+
+**Memory** shows Activity Monitor's pressure level with swap and free disk, and
+a short list of caches that are safe to drop. Items that hold something you
+might still want are tagged *Review* and start switched off; nothing is deleted
+until you press **Clean Now**.
+
+![The Memory tab: pressure, swap, free disk and the safe-cache cleanup list](docs/memory.png)
+
 ## Idle screens, Keep Awake and updates
+
+![Idle screens: the System dashboard for this Mac and an SSH host, and the Radar scope](docs/idle-screens.png)
 
 - **Idle Screens** — a full-screen idle display, started from the eye button in
   the panel header or from the menu bar icon. Styles: **ASCII** (Agents, Matrix,
@@ -81,6 +99,12 @@ previously installed **Cyclop Gemini Usage**, remove it from
   looks at the latest GitHub release, downloads the image and swaps the app in
   place. Only a build signed with the same certificate is installed; an ad-hoc
   copy is sent to the releases page instead. [Details](#installation).
+
+The full Settings window gathers all of it — Keep Awake with Lid Closed, the
+update check, Usage providers with remote SSH hosts, the Idle Screen style and
+colour, and the Work / Call / Minimal presets with a switch for every tab.
+
+![The full Settings window: General, Usage, Idle Screen, Modules and Memory glow](docs/settings.png)
 
 ## Screen sharing (DeskBeam)
 

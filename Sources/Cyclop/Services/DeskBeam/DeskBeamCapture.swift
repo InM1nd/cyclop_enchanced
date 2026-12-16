@@ -35,6 +35,11 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// The system stopped the stream on its own (display gone, permission pulled).
     var onStopped: ((Error) -> Void)?
 
+    /// HEVC average bitrate: wired (Ethernet, USB-C/Thunderbolt bridge)
+    /// or anything else. Wi-Fi gets smaller keyframes — less airtime per IDR.
+    static let wiredBitrate = 65_000_000
+    static let wirelessBitrate = 40_000_000
+
     static let sampleRate = 48000
     static let channelCount = 2
 
@@ -61,13 +66,19 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
 
     // Touched only from VideoToolbox's output callbacks, which are serial.
     private var seq: UInt32 = 0
+    /// Diagnostics since the last log: frames VideoToolbox dropped, IDRs sent.
+    private var droppedFrames = 0
+    private var keyframes = 0
+    private var lastDiagnostics = ContinuousClock.now
 
     /// `waitForDisplay`: the display was only just created — a virtual one
     /// — and ScreenCaptureKit lists it a moment later than CoreGraphics.
     /// `hevc`: the viewer decodes it. Returns the codec family actually
-    /// used — `"h264"` when this Mac's HEVC encoder refused.
+    /// used — `"h264"` when this Mac's HEVC encoder refused. `showsCursor`:
+    /// off while the PC controls the Mac and draws its own pointer.
+    /// `bitrate`: HEVC's average; H.264 keeps its own.
     @discardableResult
-    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, waitForDisplay: Bool = false) async throws -> String {
+    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, showsCursor: Bool, bitrate: Int, waitForDisplay: Bool = false) async throws -> String {
         await stop()
         var display: SCDisplay?
         let deadline = Date().addingTimeInterval(waitForDisplay ? 3 : 0)
@@ -90,7 +101,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.colorSpaceName = CGColorSpace.sRGB
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        config.showsCursor = true
+        config.showsCursor = showsCursor
         // Fewer surfaces in the pool, less time a frame waits in it.
         config.queueDepth = 4
         config.capturesAudio = audio
@@ -103,11 +114,14 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         let codecType = try queue.sync {
             origin = CMClockGetTime(CMClockGetHostTimeClock())
             seq = 0
+            droppedFrames = 0
+            keyframes = 0
+            lastDiagnostics = .now
             forceKey = true
             lastPixelBuffer = nil
             lastPTS = .invalid
             self.fps = fps
-            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc)
+            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc, bitrate: bitrate)
             session = made.session
             return made.codecType
         }
@@ -138,6 +152,17 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         config.capturesAudio = enabled
         stream.updateConfiguration(config) { error in
             if let error { NSLog("Cyclop: DeskBeam could not switch audio: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Live: the Mac's pointer in the picture, or not — off while the PC
+    /// controls the Mac and draws its own, so there is no second, lagging one.
+    func setCursorInVideo(_ visible: Bool) {
+        let (stream, config) = queue.sync { (self.stream, self.config) }
+        guard let stream, let config, config.showsCursor != visible else { return }
+        config.showsCursor = visible
+        stream.updateConfiguration(config) { error in
+            if let error { NSLog("Cyclop: DeskBeam could not switch the cursor: \(error.localizedDescription)") }
         }
     }
 
@@ -184,18 +209,18 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         lastPixelBuffer = nil
     }
 
-    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool) throws -> (session: VTCompressionSession, codecType: String) {
+    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool, bitrate: Int) throws -> (session: VTCompressionSession, codecType: String) {
         if hevc {
             do {
-                return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC), "hevc")
+                return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, bitrate: bitrate), "hevc")
             } catch {
                 NSLog("Cyclop: DeskBeam HEVC encoder unavailable (\(error.localizedDescription)), using H.264")
             }
         }
-        return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264), "h264")
+        return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264, bitrate: bitrate), "h264")
     }
 
-    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType) throws -> VTCompressionSession {
+    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType, bitrate: Int) throws -> VTCompressionSession {
         func create(_ spec: [CFString: Any]) -> (OSStatus, VTCompressionSession?) {
             var session: VTCompressionSession?
             let status = VTCompressionSessionCreate(
@@ -235,16 +260,20 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         // >= 46.2 dB, against H.264's 40.1 dB and 41.7 dB at 40 Mbps, in
         // ~9.9 ms a frame. 80 Mbps sharpened keyframes to 44.7 dB but really
         // sent 80 Mbps on full-motion content; 50 held at 48.5. HEVC now
-        // averages 65 Mbps for sharper 1440p text and motion on a LAN; the
-        // per-second byte cap sits above it (80 Mbps) so the fallback rate
-        // controller is not clamped below the average it is asked for.
+        // averages 65 Mbps on a wired link for sharper 1440p text and
+        // motion, 40 Mbps over Wi-Fi, where a smaller keyframe means less
+        // airtime stalled; the per-second byte cap sits above each (80 and
+        // 52 Mbps) so the fallback rate controller is not clamped below the
+        // average it is asked for. H.264 stays at 40 Mbps either way.
         let isHEVC = codec == kCMVideoCodecType_HEVC
+        let average = isHEVC ? bitrate : 40_000_000
+        let byteCap = !isHEVC ? 6_000_000 : bitrate > Self.wirelessBitrate ? 10_000_000 : 6_500_000
         let properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: isHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
-            kVTCompressionPropertyKey_AverageBitRate: isHEVC ? 65_000_000 : 40_000_000,
-            kVTCompressionPropertyKey_DataRateLimits: [isHEVC ? 10_000_000 : 6_000_000, 1] as CFArray,
+            kVTCompressionPropertyKey_AverageBitRate: average,
+            kVTCompressionPropertyKey_DataRateLimits: [byteCap, 1] as CFArray,
             kVTCompressionPropertyKey_Quality: 0.9,
             // ponytail: same average bitrate at 120 fps, so each frame gets
             // half the bits; raise AverageBitRate if 120 fps text looks soft.
@@ -306,9 +335,22 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             frameProperties: properties,
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
-            guard status == noErr, let sampleBuffer, let self else { return }
-            self.emit(sampleBuffer)
+            guard let self, status == noErr else { return }
+            // No buffer with no error: the rate controller skipped this frame.
+            if let sampleBuffer { self.emit(sampleBuffer) } else { self.droppedFrames += 1 }
+            self.logDiagnosticsIfDue()
         }
+    }
+
+    /// From VideoToolbox's callback: every ~30 s, and only when something
+    /// happened — a quiet stream logs nothing.
+    private func logDiagnosticsIfDue() {
+        guard ContinuousClock.now - lastDiagnostics >= .seconds(30) else { return }
+        lastDiagnostics = .now
+        guard droppedFrames > 0 || keyframes > 0 else { return }
+        NSLog("Cyclop: DeskBeam last 30 s: %ld frames dropped by the encoder, %ld keyframes", droppedFrames, keyframes)
+        droppedFrames = 0
+        keyframes = 0
     }
 
     private func emit(_ sampleBuffer: CMSampleBuffer) {
@@ -356,6 +398,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             seq: seq
         )
         seq &+= 1
+        if isKeyframe { keyframes += 1 }
         onFrame?(header.encoded() + annexB, isKeyframe)
     }
 
