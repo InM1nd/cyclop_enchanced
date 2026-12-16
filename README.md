@@ -4,14 +4,18 @@
 
 The MacBook notch as a working tool. A native SwiftUI/AppKit app: invisible at
 rest, and on hover it unfolds downwards into a panel with a player, a shelf for
-files, clipboard history and your next meetings.
+files, clipboard history, your next meetings — and one-click screen sharing to
+a Windows PC.
 
-[![build](https://github.com/akalikbergenov/cyclop/actions/workflows/build.yml/badge.svg)](https://github.com/akalikbergenov/cyclop/actions/workflows/build.yml)
-[![Buy Me a Coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-%E2%98%95-FFDD00?style=flat-square&labelColor=000000)](https://buymeacoffee.com/akalikbergenov)
+> Enhanced fork of [akalikbergenov/cyclop](https://github.com/akalikbergenov/cyclop).
+> All credit for the original app goes to its author; this fork adds DeskBeam
+> screen sharing and other changes on top.
+
+[![build](https://github.com/InM1nd/cyclop_enchanced/actions/workflows/build.yml/badge.svg)](https://github.com/InM1nd/cyclop_enchanced/actions/workflows/build.yml)
 
 ![The Cyclop panel](docs/panel.png)
 
-**[Download the latest version](https://github.com/akalikbergenov/cyclop/releases/latest)** —
+**[Download the latest version](https://github.com/InM1nd/cyclop_enchanced/releases/latest)** —
 macOS 15 or newer. The first launch needs one permission granted by hand,
 [here is how](#installation).
 
@@ -19,9 +23,9 @@ macOS 15 or newer. The first launch needs one permission granted by hand,
 0.0 % CPU at rest  ·  ≈40 MB + 14 MB helper  ·  2.1 MB bundle  ·  one permission, and only on a button
 ```
 
-The track in the screenshot is playing in a browser tab — Cyclop reads it from
-macOS itself, with no permissions and nothing to configure in the browser. How
-that works is below.
+The Music tab shows whatever macOS is playing — a player or a browser tab — read
+from macOS itself, with no permissions and nothing to configure in the browser.
+How that works is below. (The screenshots here use sample data.)
 
 ## What it does
 
@@ -39,6 +43,7 @@ that works is below.
 | **Pomodoro** | Focus and break from the notch; the collapsed island carries the phase colour while a session is running |
 | **Memory** | The same pressure graph Activity Monitor draws (green / yellow / red), plus a list of caches that are safe to drop. The notch glows **only on red** — yellow on the graph is ordinary work, especially on 16 GB. An optional RAM-% glow sits in Settings, off by default |
 | **Colors** | An eyedropper; the value copies as HEX |
+| **Screen (DeskBeam)** | One click shares this Mac's screen to a paired Windows PC running [DeskBeam](https://github.com/InM1nd/deskbeam): mirrored, or as a second monitor. System audio, remote mouse and keyboard, shared clipboard. [Details below](#screen-sharing-deskbeam) |
 
 The panel opens when the pointer reaches the notch and collapses when it leaves.
 Tabs switch on hover as well — but only if the pointer has come to rest on the
@@ -58,6 +63,56 @@ Gemini group, so Cyclop shows the last numbers it saw, with their age. If you
 previously installed **Cyclop Gemini Usage**, remove it from
 `chrome://extensions`.
 
+![The Usage tab: Claude, Codex, Cursor and Antigravity limits](docs/usage.png)
+
+## Idle screens, Keep Awake and updates
+
+- **Idle Screens** — a full-screen idle display, started from the eye button in
+  the panel header or from the menu bar icon. Styles: **ASCII** (Agents, Matrix,
+  Stars, Portrait), generative art (Black Hole, Bioluminescence, Spectral Knot,
+  Dendrites, Circuit Board), a **Radar** scope that sweeps over your agent
+  usage, and **System** — a btop-style dashboard of per-core CPU, memory, swap,
+  disk, network and the busiest processes, for this Mac and for the SSH hosts
+  added in Settings → Usage. Style and colour are picked in Settings → Idle Screen.
+- **Keep Awake** — Settings → General → *Keep Awake with Lid Closed* keeps the
+  Mac running with the lid shut (a single `caffeinate -s`, stopped when Cyclop
+  quits), for builds, downloads or a screen shared to a PC.
+- **In-app GitHub auto-updates** — Settings → General → *Check for Updates*
+  looks at the latest GitHub release, downloads the image and swaps the app in
+  place. Only a build signed with the same certificate is installed; an ad-hoc
+  copy is sent to the releases page instead. [Details](#installation).
+
+## Screen sharing (DeskBeam)
+
+The **DeskBeam** tab (display icon, right rail) streams this Mac to a Windows
+PC running the [DeskBeam](https://github.com/InM1nd/deskbeam) viewer. Pair once with a
+six-digit code shown in the panel; after that the PC's tray agent finds the Mac
+over Bonjour (`_deskbeam._tcp`) and sharing is one click. Every connection is
+opened from the PC, so the Windows firewall never prompts.
+
+![The DeskBeam tab: a connected Windows PC, Mirror / Extend, and the Audio, Control, Match PC and Clipboard switches](docs/deskbeam.png)
+
+- **Mirror** — the PC shows the selected Mac display.
+- **Match PC** — a Mirror option, on by default, for a PC of another shape
+  (a 16:9 monitor against a 16:10 MacBook). Cyclop creates a virtual display
+  the PC's size and mirrors the Mac's screen onto it, so the PC is filled edge
+  to edge at 1:1 pixels: no black bars, nothing cropped or stretched.
+- **Extend** — a virtual second monitor sized to the PC; drag windows onto it as
+  onto a real one. It exists only while sharing.
+- **Video** — ScreenCaptureKit at 60 or 120 fps, encoded in hardware by
+  VideoToolbox: HEVC when the viewer can decode it, H.264 otherwise, both in
+  low-latency mode.
+- **Audio** — the Mac's system sound plays on the PC; the Mac's speakers mute
+  automatically for the session and are restored exactly as they were.
+- **Control** — optional remote mouse and keyboard from the PC, including
+  drags, modifier clicks and scrolling. Needs Accessibility.
+- **Clipboard** — plain text copied on either side appears on the other.
+  Password-manager copies stay on the Mac.
+
+The listener runs from launch but is an idle socket until a PC connects;
+capture and encoding run only while a share is live. Mode applies from the next
+share; audio, control and clipboard switch live.
+
 ## Requirements
 
 - macOS 15 or newer (the Translate tab runs on Translation.framework)
@@ -69,8 +124,8 @@ area at the top centre of the screen as one.
 ## Building
 
 ```bash
-git clone https://github.com/akalikbergenov/cyclop.git
-cd cyclop
+git clone https://github.com/InM1nd/cyclop_enchanced.git
+cd cyclop_enchanced
 ./Scripts/make-signing-cert.sh  # once: local certificate, so macOS keeps permissions across rebuilds
 ./Scripts/bundle.sh          # swift build + assemble the .app + sign (ad-hoc without the certificate)
 swift run CyclopLogicCheck   # glow + Usage grid, no XCTest needed
@@ -138,7 +193,7 @@ into the app's `Info.plist`, into the image name and into the tag, so they canno
 drift apart. The script also refuses to run on a dirty tree, on unpushed commits,
 or when the tag already exists.
 
-Built images live on the [releases page](https://github.com/akalikbergenov/cyclop/releases) —
+Built images live on the [releases page](https://github.com/InM1nd/cyclop_enchanced/releases) —
 that is the link to hand to people instead of a file.
 
 After that, updates install from **Settings → General → Check for Updates**: the app
@@ -148,8 +203,9 @@ releases page.
 
 ## Permissions
 
-**None** — until you open the calendar. The app asks for no Automation, no
-Accessibility, no Screen Recording, and needs nothing configured in the browser.
+**None** — until you open the calendar or share the screen. The rest of the app
+asks for no Automation, no Accessibility, no Screen Recording, and needs nothing
+configured in the browser.
 The pointer position is read through `NSEvent.mouseLocation`, the clipboard
 through the public `NSPasteboard`, Now Playing through a helper (see below).
 
@@ -166,6 +222,11 @@ the end of a pomodoro are the third — macOS asks when the first one is due.
 A file put on the shelf from Downloads, Documents or the Desktop is the one thing
 macOS asks about separately, and it asks when the shelf is opened, not at launch.
 Refusing breaks nothing: the card stays, just without a preview.
+
+DeskBeam needs Screen Recording to share the screen, Local Network to be found
+by the PC, and Accessibility only if remote control is switched on. The
+DeskBeam tab says when Screen Recording or Accessibility is missing and offers
+the button to grant it.
 
 Permissions would only be needed by the fallback path, if the main one ever stops
 working: Automation for Apple Music and Spotify, and Accessibility for the media
@@ -487,7 +548,8 @@ Sources/Cyclop
 │   ├── NoteStore.swift        scratch notes: notes.json
 │   ├── PrivacyMode.swift      hiding contents: sections and reveals
 │   ├── Translator.swift       Translation.framework, direction by script
-│   └── CalendarStore.swift    EventKit: next meetings and the call link
+│   ├── CalendarStore.swift    EventKit: next meetings and the call link
+│   └── DeskBeam/              screen sharing: server, capture, input, audio mute, clipboard
 └── UI/                        NotchShape, tab panes, theme
 
 Sources/CyclopMediaHelper
@@ -496,13 +558,12 @@ Sources/CyclopMediaHelper
 
 ## Thanks
 
-The app is free — no subscriptions, no ads, no data collection — and will stay
-that way. If it turned out useful and you feel like supporting it:
+The app is free — no subscriptions, no ads, no data collection. Cyclop was
+created by [@akalikbergenov](https://github.com/akalikbergenov); this fork
+builds on [the original](https://github.com/akalikbergenov/cyclop).
 
-**[☕ Buy Me a Coffee](https://buymeacoffee.com/akalikbergenov)**
-
-Special thanks to everyone who showed up in the first days and made the app
-better: [@DontTrustMexD](https://github.com/DontTrustMexD),
+Thanks also to everyone who helped shape the original app in its first days:
+[@DontTrustMexD](https://github.com/DontTrustMexD),
 [@a58becde](https://github.com/a58becde),
 [@ispy4you](https://github.com/ispy4you),
 [@iFuzYs](https://github.com/iFuzYs),

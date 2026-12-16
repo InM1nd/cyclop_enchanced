@@ -20,8 +20,12 @@ final class DeskBeamServer: @unchecked Sendable {
     static let maxPairingAttempts = 5
     /// A keyframe at 40 Mbps is several frames' worth of bytes: with only
     /// two in flight, one IDR made every next delta "late" and asked for
-    /// another IDR — a keyframe storm.
-    static let maxFramesInFlight = 6
+    /// another IDR — a keyframe storm. Scaled with the frame rate so 120 fps
+    /// keeps the same ~100 ms of slack as 60 fps had.
+    static func maxFramesInFlight(fps: Int) -> Int { max(6, fps / 10) }
+    /// Audio's own budget — 16 packets, a few hundred ms — so a burst of large video
+    /// frames never starves the sound.
+    static let maxAudioInFlight = 16
 
     enum Mode: String {
         case mirror, extend
@@ -92,6 +96,7 @@ final class DeskBeamServer: @unchecked Sendable {
     private var encoderConfig: [String: Any]?
     private var audioEnabled = false
     private var controlEnabled = false
+    private var fps = 60
 
     private final class Connection {
         enum Role { case unknown, control, video }
@@ -106,6 +111,7 @@ final class DeskBeamServer: @unchecked Sendable {
         /// A keyframe to ask for once the socket has drained.
         var keyframeOwed = false
         var inFlight = 0
+        var audioInFlight = 0
         init(_ nw: NWConnection) { self.nw = nw }
     }
 
@@ -428,11 +434,12 @@ final class DeskBeamServer: @unchecked Sendable {
 
     /// `audio` and `control` land on this queue before `stream_start` goes
     /// out, so input that follows it is never refused for a stale switch.
-    func beginSession(token: String, width: Int, height: Int, mode: Mode, codec: String, audio: Bool, control: Bool) {
+    func beginSession(token: String, width: Int, height: Int, mode: Mode, codec: String, fps: Int, audio: Bool, control: Bool) {
         queue.async {
             self.sessionToken = token
             self.audioEnabled = audio
             self.controlEnabled = control
+            self.fps = fps
             self.rebuildVideoConfig()
             guard let connection = self.control else { return }
             self.send([
@@ -441,7 +448,7 @@ final class DeskBeamServer: @unchecked Sendable {
                 "wsPort": Int(self.listener?.port?.rawValue ?? Self.preferredPort),
                 "mode": mode.rawValue,
                 "codec": codec,
-                "fps": 60,
+                "fps": fps,
                 "width": width,
                 "height": height,
                 "audio": audio,
@@ -488,9 +495,11 @@ final class DeskBeamServer: @unchecked Sendable {
 
     /// From the encoder, ahead of every keyframe. A viewer hears it again
     /// only when it changed.
-    func setVideoConfig(codec: String, codecType: String, width: Int, height: Int) {
+    func setVideoConfig(codec: String, codecType: String, width: Int, height: Int, fps: Int) {
         queue.async {
-            self.encoderConfig = ["type": "video_config", "codec": codec, "codecType": codecType, "width": width, "height": height, "fps": 60]
+            // Can beat `beginSession`: the encoder's rate is the truth.
+            self.fps = fps
+            self.encoderConfig = ["type": "video_config", "codec": codec, "codecType": codecType, "width": width, "height": height, "fps": fps]
             self.rebuildVideoConfig()
             if let video = self.video { self.sendConfigIfNeeded(to: video) }
         }
@@ -518,7 +527,7 @@ final class DeskBeamServer: @unchecked Sendable {
             guard let video = self.video, video.sentConfig != nil else { return }
             if !isKeyframe {
                 if video.waitingForKeyframe { return }
-                if video.inFlight >= Self.maxFramesInFlight {
+                if video.inFlight >= Self.maxFramesInFlight(fps: self.fps) {
                     // Asked for once the socket drains: an IDR pushed into a
                     // full pipe only fills it again, and asks for another.
                     video.waitingForKeyframe = true
@@ -544,18 +553,22 @@ final class DeskBeamServer: @unchecked Sendable {
         }
     }
 
-    /// One audio packet. Dropped, not queued, when the socket is backed up
-    /// or no picture has gone out yet: late sound is worse than a gap, and
-    /// audio must never be what holds video back. Not counted in flight.
+    /// One audio packet. Counted on its own, never against video's frames:
+    /// a burst of big frames (fast motion) must not cut the sound. Dropped
+    /// only when audio itself is that far behind, or before any picture has
+    /// gone out — late sound is worse than a gap.
     func sendAudio(_ packet: Data) {
         queue.async {
             guard self.audioEnabled, let video = self.video, video.sentConfig != nil,
-                  video.inFlight < Self.maxFramesInFlight else { return }
+                  video.audioInFlight < Self.maxAudioInFlight else { return }
+            video.audioInFlight += 1
             let context = NWConnection.ContentContext(
                 identifier: "audio",
                 metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]
             )
-            video.nw.send(content: packet, contentContext: context, isComplete: true, completion: .idempotent)
+            video.nw.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed { [weak video] _ in
+                video?.audioInFlight -= 1
+            })
         }
     }
 

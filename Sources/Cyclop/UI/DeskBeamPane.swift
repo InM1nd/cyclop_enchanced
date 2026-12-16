@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Share this Mac with a Windows PC running DeskBeam, in rows that fit the
-/// standard body: who is connected and the one button that shares; how
-/// (mirror or second monitor, sound, remote control, clipboard), with the
-/// switches that only matter for some of those on a line of their own; and
-/// whatever needs attention next — an error, a permission, a pairing code,
-/// or pairing. Every switch carries its name: no icon is left to guess.
+/// Share this Mac with a Windows PC running DeskBeam, as two cards over one
+/// strip that fit the standard body (≈504×156 pt): the session on the left —
+/// who, Mirror or Extend, and the one button that shares; the four switches
+/// on the right, one per row so they line up; and below, whatever needs
+/// attention next — an error, a permission, a pairing code — or, when
+/// nothing does, the display, the frame rate and pairing.
 struct DeskBeamPane: View {
     @ObservedObject var beam: DeskBeamStore
     @State private var copied = false
@@ -17,15 +17,27 @@ struct DeskBeamPane: View {
     private static let warning = Color(red: 1.0, green: 0.78, blue: 0.20)
     private static let failure = Color(red: 1.0, green: 0.55, blue: 0.45)
 
+    /// 116 + 8 + 26 = 150 (+2 top), inside the 208 − notch − 14 ≈ 156 pt body.
+    private static let cardsHeight: CGFloat = 116
+    private static let stripHeight: CGFloat = 26
+    private static let sessionWidth: CGFloat = 210
+    private static let cardRadius: CGFloat = 11
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            status
-            options
-            secondaryOptions
-            context
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                sessionCard
+                    .frame(width: Self.sessionWidth)
+                optionsCard
+            }
+            .frame(height: Self.cardsHeight)
+            strip
+                .frame(height: Self.stripHeight)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 2)
+        .animation(Theme.contentAnimation, value: beam.isStreaming)
+        .animation(Theme.contentAnimation, value: beam.mode)
         // TCC sends no notification: a permission granted in System
         // Settings is seen the next time the pane shows…
         .onAppear { beam.refresh() }
@@ -44,38 +56,57 @@ struct DeskBeamPane: View {
         beam.controlEnabled && !beam.hasAccessibilityPermission
     }
 
-    // MARK: - Row 1: status
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+                    .fill(Theme.surface)
+            )
+    }
 
-    private var status: some View {
+    // MARK: - Left card: the session
+
+    private var sessionCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                Spacer(minLength: 6)
+                modePicker
+                Spacer(minLength: 6)
+                shareButton
+            }
+            .padding(10)
+        }
+    }
+
+    private var header: some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(beam.isStreaming ? Self.accent : (beam.isConnected ? Self.ready : Theme.tertiary))
                 .frame(width: 8, height: 8)
-            if let client = beam.connectedClient {
-                Text(verbatim: client.name)
-                    .font(.system(size: 13, weight: .semibold))
+                .shadow(color: beam.isStreaming ? Self.accent.opacity(0.7) : .clear, radius: 4)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: beam.connectedClient?.name ?? localized("Waiting for DeskBeam"))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(beam.isStreaming ? localized("Sharing this screen") : localized("Connected — ready to share"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-            } else {
-                Text("Waiting for DeskBeam")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                address
+                    .truncationMode(.tail)
+                subtitle
             }
             Spacer(minLength: 0)
-            shareButton
         }
     }
 
-    /// For typing into the Windows agent when Bonjour cannot get through.
     @ViewBuilder
-    private var address: some View {
-        if let address = beam.localAddress {
+    private var subtitle: some View {
+        if beam.isConnected {
+            Text(verbatim: beam.isStreaming ? localized("Sharing now") : localized("Ready to share"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(beam.isStreaming ? Self.accent : Theme.secondary)
+                .lineLimit(1)
+        } else if let address = beam.localAddress {
+            // For typing into the Windows agent when Bonjour cannot get through.
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(address, forType: .string)
@@ -88,8 +119,10 @@ struct DeskBeamPane: View {
                 HStack(spacing: 4) {
                     Text(verbatim: address)
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(copied ? Self.ready : Theme.tertiary)
                 }
                 .foregroundStyle(Theme.secondary)
                 .contentShape(Rectangle())
@@ -97,96 +130,25 @@ struct DeskBeamPane: View {
             .buttonStyle(.plain)
             .help(localized("Copy address"))
         } else {
-            Text("Starting…")
+            Text(verbatim: localized("Starting…"))
                 .font(.system(size: 10))
                 .foregroundStyle(Theme.tertiary)
         }
     }
 
-    private var shareButton: some View {
-        Button {
-            beam.toggleStreaming()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: beam.isStreaming ? "stop.fill" : "display")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(beam.isStreaming ? localized("Stop Sharing") : localized("Share Screen"))
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(beam.isStreaming ? Color.black : .white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(beam.isStreaming ? Self.accent : Theme.surfaceHover))
-            .contentShape(Capsule())
-            .opacity(beam.isConnected || beam.isStreaming ? 1 : 0.45)
+    private var modePicker: some View {
+        HStack(spacing: 2) {
+            segment(localized("Mirror"), icon: "rectangle.on.rectangle", mode: .mirror, help: localized("Show this screen on the PC"))
+            segment(localized("Extend"), icon: "rectangle.split.2x1", mode: .extend, help: localized("Add a second display the size of the PC's monitor"))
         }
-        .buttonStyle(.plain)
-        .disabled(!beam.isConnected && !beam.isStreaming)
-    }
-
-    // MARK: - Row 2: how
-
-    private var options: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                segment(localized("Mirror"), icon: "rectangle.on.rectangle", mode: .mirror, help: localized("Show this screen on the PC"))
-                segment(localized("Extend"), icon: "rectangle.split.2x1", mode: .extend, help: localized("Add a second display the size of the PC's monitor"))
-            }
-            .padding(2)
-            .background(Capsule().fill(Theme.surface))
-            // The display exists for the whole share; switching means a new one.
-            .disabled(beam.isStreaming)
-            .opacity(beam.isStreaming ? 0.55 : 1)
-            Spacer(minLength: 0)
-            toggle(
-                localized("Audio"),
-                icon: beam.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                isOn: $beam.audioEnabled,
-                help: localized("Share system audio with the PC")
-            )
-            toggle(
-                localized("Control"),
-                icon: "cursorarrow.motionlines",
-                isOn: $beam.controlEnabled,
-                help: localized("Let the PC control this Mac's mouse and keyboard")
-            )
-            toggle(
-                localized("Clipboard"),
-                icon: "doc.on.clipboard",
-                isOn: $beam.clipboardSyncEnabled,
-                help: localized("Share copied text between this Mac and the PC")
-            )
-        }
-    }
-
-    /// Switches that refine one above: Match PC under Mirror, Mute Mac under
-    /// Audio. Gone when neither applies.
-    @ViewBuilder
-    private var secondaryOptions: some View {
-        if beam.mode == .mirror || beam.audioEnabled {
-            HStack(spacing: 6) {
-                if beam.mode == .mirror {
-                    toggle(
-                        localized("Match PC"),
-                        icon: "aspectratio",
-                        isOn: $beam.matchPCAspect,
-                        help: localized("Match the PC monitor's aspect ratio (no black bars)")
-                    )
-                    // Decided when sharing starts, like the mode.
-                    .disabled(beam.isStreaming)
-                    .opacity(beam.isStreaming ? 0.55 : 1)
-                }
-                Spacer(minLength: 0)
-                if beam.audioEnabled {
-                    toggle(
-                        localized("Mute Mac"),
-                        icon: beam.autoMuteMac ? "speaker.slash.fill" : "laptopcomputer",
-                        isOn: $beam.autoMuteMac,
-                        help: localized("Mute this Mac's speakers while its sound plays on the PC")
-                    )
-                }
-            }
-        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.35))
+        )
+        // The display exists for the whole share; switching means a new one.
+        .disabled(beam.isStreaming)
+        .opacity(beam.isStreaming ? 0.55 : 1)
     }
 
     private func segment(_ title: String, icon: String, mode: DeskBeamStore.Mode, help: String) -> some View {
@@ -194,62 +156,192 @@ struct DeskBeamPane: View {
         return Button {
             beam.mode = mode
         } label: {
-            Label {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
                 Text(verbatim: title)
-            } icon: {
-                Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .labelStyle(.titleAndIcon)
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(active ? .white : Theme.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(active ? Theme.surfaceHover : .clear))
-            .contentShape(Capsule())
+            .frame(maxWidth: .infinity)
+            .frame(height: 20)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(active ? Theme.surfaceHover : .clear)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
     }
 
-    private func toggle(_ title: String, icon: String, isOn: Binding<Bool>, help: String) -> some View {
-        Button {
-            isOn.wrappedValue.toggle()
+    private var shareButton: some View {
+        let live = beam.isStreaming
+        let usable = beam.isConnected || live
+        return Button {
+            beam.toggleStreaming()
         } label: {
-            Label {
-                Text(verbatim: title).lineLimit(1)
-            } icon: {
-                Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+            HStack(spacing: 6) {
+                Image(systemName: live ? "stop.fill" : "display")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(verbatim: live ? localized("Stop Sharing") : localized("Share Screen"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
             }
-            .labelStyle(.titleAndIcon)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(isOn.wrappedValue ? Color.black : Theme.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(isOn.wrappedValue ? Self.accent.opacity(0.9) : Theme.surface))
-            .contentShape(Capsule())
+            .foregroundStyle(live ? Color.black : .white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(live ? Self.accent : Theme.surfaceHover)
+            )
+            .shadow(color: live ? Self.accent.opacity(0.45) : .clear, radius: 8)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity(usable ? 1 : 0.45)
         }
         .buttonStyle(.plain)
+        .disabled(!usable)
+    }
+
+    // MARK: - Right card: the switches
+
+    private var optionsCard: some View {
+        card {
+            VStack(spacing: 0) {
+                row(
+                    localized("Audio"),
+                    icon: beam.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                    help: localized("Share system audio with the PC")
+                ) {
+                    if beam.audioEnabled { muteMacChip }
+                    toggle(localized("Audio"), $beam.audioEnabled)
+                }
+                divider
+                row(
+                    localized("Control"),
+                    icon: "cursorarrow.motionlines",
+                    help: localized("Let the PC control this Mac's mouse and keyboard"),
+                    warning: awaitingAccessibility
+                ) {
+                    toggle(localized("Control"), $beam.controlEnabled)
+                }
+                divider
+                row(
+                    localized("Match PC"),
+                    icon: "aspectratio",
+                    help: beam.mode == .extend
+                        ? localized("Extend always has the PC monitor's shape")
+                        : localized("Match the PC monitor's aspect ratio (no black bars)")
+                ) {
+                    if beam.mode == .extend {
+                        Text(verbatim: pcAspect)
+                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.tertiary)
+                            .padding(.horizontal, 6)
+                            .frame(height: 16)
+                            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.06)))
+                    } else {
+                        // Decided when sharing starts, like the mode.
+                        toggle(localized("Match PC"), $beam.matchPCAspect)
+                            .disabled(beam.isStreaming)
+                            .opacity(beam.isStreaming ? 0.55 : 1)
+                    }
+                }
+                divider
+                row(
+                    localized("Clipboard"),
+                    icon: "doc.on.clipboard",
+                    help: localized("Share copied text between this Mac and the PC")
+                ) {
+                    toggle(localized("Clipboard"), $beam.clipboardSyncEnabled)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+    }
+
+    /// Extend's display has the PC's own pixels, so its shape is the PC's:
+    /// the nearest common name for it, 16:9 until the PC reports a size.
+    private var pcAspect: String {
+        guard let client = beam.connectedClient, client.width > 0, client.height > 0 else { return "16:9" }
+        let ratio = Double(client.width) / Double(client.height)
+        let common: [(Double, Double)] = [(16, 9), (16, 10), (21, 9), (32, 9), (4, 3), (5, 4), (3, 2)]
+        let best = common.min { abs($0.0 / $0.1 - ratio) < abs($1.0 / $1.1 - ratio) }!
+        return "\(Int(best.0)):\(Int(best.1))"
+    }
+
+    private var divider: some View {
+        Theme.hairline.frame(height: 1)
+    }
+
+    /// Every row the same height, its switch at the trailing edge, so the
+    /// four switches line up whatever the label's length.
+    private func row<Trailing: View>(
+        _ title: String, icon: String, help: String, warning: Bool = false,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 16)
+            Text(verbatim: title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            if warning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Self.warning)
+            }
+            Spacer(minLength: 4)
+            trailing()
+        }
+        .frame(maxHeight: .infinity)
         .help(help)
     }
 
-    // MARK: - Row 3: what needs attention
+    /// Named for VoiceOver; the row shows the name.
+    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .tint(Self.accent)
+    }
+
+    private var muteMacChip: some View {
+        let on = beam.autoMuteMac
+        return Button {
+            beam.autoMuteMac.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: on ? "speaker.slash.fill" : "laptopcomputer")
+                    .font(.system(size: 8, weight: .semibold))
+                Text(verbatim: localized("Mute Mac"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(on ? Self.accent : Theme.secondary)
+            .padding(.horizontal, 7)
+            .frame(height: 17)
+            .background(Capsule(style: .continuous).fill(on ? Self.accent.opacity(0.16) : Color.white.opacity(0.06)))
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(localized("Mute this Mac's speakers while its sound plays on the PC"))
+    }
+
+    // MARK: - Strip: what needs attention, else the footer
 
     @ViewBuilder
-    private var context: some View {
+    private var strip: some View {
         if let error = beam.lastError {
             notice(error, icon: "xmark.octagon.fill", color: Self.failure) {
-                Button {
-                    beam.lastError = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Theme.surface))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .help(localized("Cancel"))
+                circleButton("xmark", help: localized("Cancel")) { beam.lastError = nil }
             }
         } else if !beam.hasScreenPermission {
             notice(localized("Screen Recording permission is needed to share."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
@@ -265,27 +357,64 @@ struct DeskBeamPane: View {
         } else if let code = beam.pairingCode, let expiresAt = beam.pairingExpiresAt {
             pairingCode(code, expiresAt: expiresAt)
         } else {
-            HStack(spacing: 6) {
-                if beam.mode == .mirror, beam.availableDisplays.count > 1 {
-                    Picker(selection: $beam.selectedDisplayID) {
-                        ForEach(beam.availableDisplays) { display in
-                            Text(verbatim: display.name).tag(display.id)
-                        }
-                    } label: {
-                        EmptyView()
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .disabled(beam.isStreaming)
-                    .help(localized("Display to share"))
-                }
-                Spacer(minLength: 0)
-                pairedMenu
-                smallButton(localized("Pair PC"), icon: "plus") { beam.beginPairing() }
-            }
+            footer
         }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 6) {
+            if beam.mode == .mirror, beam.availableDisplays.count > 1 {
+                Picker(selection: $beam.selectedDisplayID) {
+                    ForEach(beam.availableDisplays) { display in
+                        Text(verbatim: display.name).tag(display.id)
+                    }
+                } label: {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(maxWidth: 130)
+                .disabled(beam.isStreaming)
+                .help(localized("Display to share"))
+            }
+            frameRatePicker
+            Spacer(minLength: 0)
+            pairedMenu
+            smallButton(localized("Pair PC"), icon: "plus") { beam.beginPairing() }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private var frameRatePicker: some View {
+        HStack(spacing: 2) {
+            ForEach(DeskBeamStore.frameRates, id: \.self) { rate in
+                let active = beam.targetFPS == rate
+                Button {
+                    beam.targetFPS = rate
+                } label: {
+                    Text(verbatim: "\(rate)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(active ? .white : Theme.secondary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 18)
+                        .background(Capsule(style: .continuous).fill(active ? Theme.surfaceHover : .clear))
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            Text(verbatim: localized("Hz"))
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(Theme.tertiary)
+                .padding(.leading, 1)
+                .padding(.trailing, 6)
+        }
+        .padding(2)
+        .background(Capsule(style: .continuous).fill(Theme.surface))
+        // The display and encoder are made for one rate per share.
+        .disabled(beam.isStreaming)
+        .opacity(beam.isStreaming ? 0.55 : 1)
+        .help(localized("Frame rate. 120 is smoother on ProMotion and 144–165 Hz monitors; 60 sends half the frames. Applies from the next share."))
     }
 
     private func notice<Action: View>(_ text: String, icon: String, color: Color, @ViewBuilder action: () -> Action) -> some View {
@@ -294,30 +423,50 @@ struct DeskBeamPane: View {
                 .font(.system(size: 10))
                 .foregroundStyle(color)
             Text(verbatim: text)
-                .font(.system(size: 10))
-                .foregroundStyle(Theme.secondary)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(text)
             Spacer(minLength: 0)
             action()
         }
+        .padding(.leading, 10)
+        .padding(.trailing, 3)
+        .frame(maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(color.opacity(0.12))
+        )
     }
 
     private func smallButton(_ title: String, icon: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let icon { Image(systemName: icon).font(.system(size: 9, weight: .semibold)) }
-                Text(verbatim: title)
+                Text(verbatim: title).lineLimit(1)
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.surface))
-            .contentShape(Capsule())
+            .frame(height: 20)
+            .background(Capsule(style: .continuous).fill(Theme.surfaceHover))
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    private func circleButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Theme.surfaceHover))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .help(help)
     }
 
     /// Paired PCs, one "forget" each, folded into a menu: the list would
@@ -335,7 +484,7 @@ struct DeskBeamPane: View {
                     }
                 }
             } label: {
-                Text(verbatim: localized("%ld paired", beam.pairedClients.count))
+                Text(verbatim: "\(localized("%ld paired", beam.pairedClients.count)) ▾")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.secondary)
             }
@@ -354,35 +503,34 @@ struct DeskBeamPane: View {
             HStack(spacing: 8) {
                 if remaining > 0 {
                     Text(verbatim: "\(code.prefix(3)) \(code.suffix(3))")
-                        .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.white)
                         .textSelection(.enabled)
                     Text(verbatim: formatTime(remaining))
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.tertiary)
-                    Text("Type this code into DeskBeam on Windows")
+                        .foregroundStyle(Self.accent)
+                    Text(verbatim: localized("Type this code into DeskBeam on Windows"))
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 } else {
-                    Text("Code expired")
+                    Text(verbatim: localized("Code expired"))
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.tertiary)
                 }
                 Spacer(minLength: 0)
-                Button {
+                circleButton(remaining > 0 ? "xmark" : "arrow.clockwise", help: remaining > 0 ? localized("Cancel") : localized("New code")) {
                     remaining > 0 ? beam.cancelPairing() : beam.beginPairing()
-                } label: {
-                    Image(systemName: remaining > 0 ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Theme.surface))
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .help(remaining > 0 ? localized("Cancel") : localized("New code"))
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 3)
+            .frame(maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Self.accent.opacity(0.10))
+            )
         }
     }
 }

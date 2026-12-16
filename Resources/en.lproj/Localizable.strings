@@ -323,8 +323,8 @@
 "Waiting for DeskBeam" = "Waiting for DeskBeam";
 "Starting…" = "Starting…";
 "Copy address" = "Copy address";
-"Sharing this screen" = "Sharing this screen";
-"Connected — ready to share" = "Connected — ready to share";
+"Sharing now" = "Sharing now";
+"Ready to share" = "Ready to share";
 "Screen Recording permission is needed to share." = "Screen Recording permission is needed to share.";
 "Allow…" = "Allow…";
 "Mirror" = "Mirror";
@@ -357,4 +357,7 @@
 "Share copied text between this Mac and the PC" = "Share copied text between this Mac and the PC";
 "macOS blocks remote control. Reset the old Accessibility entry." = "macOS blocks remote control. Reset the old Accessibility entry.";
 "Reset & Allow" = "Reset & Allow";
+"Hz" = "Hz";
+"Extend always has the PC monitor's shape" = "Extend always has the PC monitor's shape";
+"Frame rate. 120 is smoother on ProMotion and 144–165 Hz monitors; 60 sends half the frames. Applies from the next share." = "Frame rate. 120 is smoother on ProMotion and 144–165 Hz monitors; 60 sends half the frames. Applies from the next share.";
 "Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop." = "Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop.";

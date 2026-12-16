@@ -25,9 +25,9 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
     }
 
-    /// The codec string (`hvc1…`/`avc1…`), its family (`hevc`/`h264`) and
-    /// size to announce before the next keyframe.
-    var onConfig: ((_ codec: String, _ codecType: String, _ width: Int, _ height: Int) -> Void)?
+    /// The codec string (`hvc1…`/`avc1…`), its family (`hevc`/`h264`),
+    /// size and frame rate to announce before the next keyframe.
+    var onConfig: ((_ codec: String, _ codecType: String, _ width: Int, _ height: Int, _ fps: Int) -> Void)?
     /// A complete frame: 13-byte header, then Annex B.
     var onFrame: ((_ frame: Data, _ isKeyframe: Bool) -> Void)?
     /// A complete audio packet: 13-byte header, then interleaved Int16LE.
@@ -56,6 +56,8 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastPTS = CMTime.invalid
     private var forceKey = true
+    /// The rate this capture was started at; written before capture starts.
+    private var fps = 60
 
     // Touched only from VideoToolbox's output callbacks, which are serial.
     private var seq: UInt32 = 0
@@ -65,7 +67,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// `hevc`: the viewer decodes it. Returns the codec family actually
     /// used — `"h264"` when this Mac's HEVC encoder refused.
     @discardableResult
-    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), audio: Bool, hevc: Bool, waitForDisplay: Bool = false) async throws -> String {
+    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, waitForDisplay: Bool = false) async throws -> String {
         await stop()
         var display: SCDisplay?
         let deadline = Date().addingTimeInterval(waitForDisplay ? 3 : 0)
@@ -87,7 +89,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         // Matches the 709 tags the encoder writes into the stream.
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.colorSpaceName = CGColorSpace.sRGB
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         config.showsCursor = true
         // Fewer surfaces in the pool, less time a frame waits in it.
         config.queueDepth = 4
@@ -104,7 +106,8 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             forceKey = true
             lastPixelBuffer = nil
             lastPTS = .invalid
-            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, hevc: hevc)
+            self.fps = fps
+            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc)
             session = made.session
             return made.codecType
         }
@@ -181,18 +184,18 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         lastPixelBuffer = nil
     }
 
-    private static func makeSession(width: Int, height: Int, hevc: Bool) throws -> (session: VTCompressionSession, codecType: String) {
+    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool) throws -> (session: VTCompressionSession, codecType: String) {
         if hevc {
             do {
-                return (try makeSession(width: width, height: height, codec: kCMVideoCodecType_HEVC), "hevc")
+                return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC), "hevc")
             } catch {
                 NSLog("Cyclop: DeskBeam HEVC encoder unavailable (\(error.localizedDescription)), using H.264")
             }
         }
-        return (try makeSession(width: width, height: height, codec: kCMVideoCodecType_H264), "h264")
+        return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264), "h264")
     }
 
-    private static func makeSession(width: Int, height: Int, codec: CMVideoCodecType) throws -> VTCompressionSession {
+    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType) throws -> VTCompressionSession {
         func create(_ spec: [CFString: Any]) -> (OSStatus, VTCompressionSession?) {
             var session: VTCompressionSession?
             let status = VTCompressionSessionCreate(
@@ -243,8 +246,10 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             kVTCompressionPropertyKey_AverageBitRate: isHEVC ? 65_000_000 : 40_000_000,
             kVTCompressionPropertyKey_DataRateLimits: [isHEVC ? 10_000_000 : 6_000_000, 1] as CFArray,
             kVTCompressionPropertyKey_Quality: 0.9,
-            kVTCompressionPropertyKey_ExpectedFrameRate: 60,
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: 3600,
+            // ponytail: same average bitrate at 120 fps, so each frame gets
+            // half the bits; raise AverageBitRate if 120 fps text looks soft.
+            kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: fps * 60,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 60.0,
             kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
             kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
@@ -336,11 +341,11 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
                 // An SPS this parser cannot read still decodes: a generic
                 // Main string beats a dropped keyframe and a black viewer.
                 let codec = DeskBeamHEVC.codecString(fromSPS: sps) ?? "hvc1.1.6.L150.90"
-                onConfig?(codec, "hevc", Int(dimensions.width), Int(dimensions.height))
+                onConfig?(codec, "hevc", Int(dimensions.width), Int(dimensions.height), fps)
                 annexB = DeskBeamHEVC.prependingParameterSets(vps: vps, sps: sps, pps: pps, to: annexB)
             } else {
                 guard sets.count >= 2, let codec = DeskBeamH264.codecString(fromSPS: sets[0]) else { return }
-                onConfig?(codec, "h264", Int(dimensions.width), Int(dimensions.height))
+                onConfig?(codec, "h264", Int(dimensions.width), Int(dimensions.height), fps)
                 annexB = DeskBeamH264.prependingParameterSets(sps: sets[0], pps: sets[1], to: annexB)
             }
         }

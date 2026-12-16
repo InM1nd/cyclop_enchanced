@@ -93,7 +93,16 @@ final class DeskBeamStore: ObservableObject {
         }
     }
 
+    /// 60 or 120. 120 paces evenly on 120/144/165 Hz PC monitors, where 60
+    /// judders; applies from the next share.
+    @Published var targetFPS: Int {
+        didSet { UserDefaults.standard.set(targetFPS, forKey: Self.fpsKey) }
+    }
+
+    static let frameRates = [60, 120]
+
     private static let modeKey = "deskBeamMode"
+    private static let fpsKey = "deskBeamFPS"
     private static let matchPCKey = "deskBeamMatchPCAspect"
     private static let clipboardKey = "deskBeamClipboardSync"
     private static let autoMuteKey = "deskBeamAutoMuteMac"
@@ -127,13 +136,16 @@ final class DeskBeamStore: ObservableObject {
         autoMuteMac = defaults.object(forKey: Self.autoMuteKey) as? Bool ?? true
         matchPCAspect = defaults.object(forKey: Self.matchPCKey) as? Bool ?? true
         clipboardSyncEnabled = defaults.object(forKey: Self.clipboardKey) as? Bool ?? true
+        let storedFPS = defaults.integer(forKey: Self.fpsKey)
+        targetFPS = Self.frameRates.contains(storedFPS) ? storedFPS
+            : (NSScreen.screens.contains { $0.maximumFramesPerSecond >= 120 } ? 120 : 60)
         pairedClients = server.pairedClients
         server.onEvent = { [weak self] event in
             MainActor.assumeIsolated { self?.handle(event) }
         }
         // Frames never touch the main thread: encoder straight to socket.
-        capture.onConfig = { [server] codec, codecType, width, height in
-            server.setVideoConfig(codec: codec, codecType: codecType, width: width, height: height)
+        capture.onConfig = { [server] codec, codecType, width, height, fps in
+            server.setVideoConfig(codec: codec, codecType: codecType, width: width, height: height, fps: fps)
         }
         capture.onFrame = { [server] frame, isKeyframe in
             server.sendFrame(frame, isKeyframe: isKeyframe)
@@ -230,6 +242,9 @@ final class DeskBeamStore: ObservableObject {
         }
         refreshDisplays()
         let mode = self.mode
+        // One rate for display, capture and encoder; lowered to 60 below if
+        // the virtual display refuses more.
+        var fps = targetFPS
         var displayID = selectedDisplayID
         var target = Self.targetSize(display: displayID, client: client)
         if mode == .extend {
@@ -238,10 +253,9 @@ final class DeskBeamStore: ObservableObject {
             // to the native one; 1080p stays 1:1, or the UI comes out giant.
             let width = client.width > 0 ? client.width : 2560
             let height = client.height > 0 ? client.height : 1440
-            guard let display = DeskBeamVirtualDisplay(
+            guard let display = Self.makeVirtualDisplay(
                 name: client.name.isEmpty ? "DeskBeam" : client.name,
-                width: UInt32(width), height: UInt32(height),
-                hiDPI: width >= 2560, refreshRate: 60
+                width: width, height: height, hiDPI: width >= 2560, fps: &fps
             ) else {
                 lastError = localized("This Mac could not add a second display. Use Mirror instead.")
                 return
@@ -249,13 +263,14 @@ final class DeskBeamStore: ObservableObject {
             virtualDisplay = display
             displayID = display.displayID
             target = DeskBeamGeometry.fitSize(sourceWidth: width, sourceHeight: height, maxWidth: 4096, maxHeight: 2304)
-        } else if matchPCAspect, let matched = beginMatchPC(source: displayID, client: client) {
+        } else if matchPCAspect, let matched = beginMatchPC(source: displayID, client: client, fps: &fps) {
             displayID = matched
         }
         let direct = (display: selectedDisplayID, target: target)
         let matching = mirroredSourceID != nil
         let token = DeskBeamAuth.randomHex(bytes: 16)
         let audio = audioEnabled
+        let rate = fps
         isStreaming = true
         activity = ProcessInfo.processInfo.beginActivity(
             options: .idleDisplaySleepDisabled,
@@ -274,7 +289,7 @@ final class DeskBeamStore: ObservableObject {
                 }
                 do {
                     codec = try await capture.start(
-                        display: displayID, targetSize: target, audio: audio,
+                        display: displayID, targetSize: target, fps: rate, audio: audio,
                         hevc: client.supportsHEVC, waitForDisplay: mode == .extend || matching
                     )
                 } catch where matching && isStreaming && mirroredSourceID != nil {
@@ -284,7 +299,7 @@ final class DeskBeamStore: ObservableObject {
                     (displayID, target) = direct
                     // Waited for: the screen rejoins the list once unmirrored.
                     codec = try await capture.start(
-                        display: displayID, targetSize: target, audio: audio,
+                        display: displayID, targetSize: target, fps: rate, audio: audio,
                         hevc: client.supportsHEVC, waitForDisplay: true
                     )
                 }
@@ -295,7 +310,7 @@ final class DeskBeamStore: ObservableObject {
                 // capture started is what the session begins with.
                 server.beginSession(
                     token: token, width: target.width, height: target.height,
-                    mode: mode, codec: codec, audio: audioEnabled, control: controlEnabled
+                    mode: mode, codec: codec, fps: rate, audio: audioEnabled, control: controlEnabled
                 )
                 // Switched while starting: the capture took the old value.
                 if audioEnabled != audio { capture.setAudio(audioEnabled) }
@@ -333,7 +348,7 @@ final class DeskBeamStore: ObservableObject {
     /// The virtual display `source` now mirrors, or nil — PC of the same
     /// shape, unknown size, or any refusal along the way — to share `source`
     /// directly. Nothing is left behind on failure.
-    private func beginMatchPC(source: CGDirectDisplayID, client: DeskBeamServer.Client) -> CGDirectDisplayID? {
+    private func beginMatchPC(source: CGDirectDisplayID, client: DeskBeamServer.Client, fps: inout Int) -> CGDirectDisplayID? {
         let mode = CGDisplayCopyDisplayMode(source)
         let sourceWidth = mode?.pixelWidth ?? CGDisplayPixelsWide(source)
         let sourceHeight = mode?.pixelHeight ?? CGDisplayPixelsHigh(source)
@@ -343,10 +358,9 @@ final class DeskBeamStore: ObservableObject {
         ) else { return nil }
         // The PC's own pixels at 1x: a 1440p monitor gets a 1440p desktop,
         // captured 1:1. 4K gets the @2x mode, or its text is too small to read.
-        guard let display = DeskBeamVirtualDisplay(
+        guard let display = Self.makeVirtualDisplay(
             name: client.name.isEmpty ? "DeskBeam" : client.name,
-            width: UInt32(client.width), height: UInt32(client.height),
-            hiDPI: client.width >= 3840, refreshRate: 60
+            width: client.width, height: client.height, hiDPI: client.width >= 3840, fps: &fps
         ) else {
             NSLog("Cyclop: DeskBeam Match PC could not create a %dx%d display", client.width, client.height)
             return nil
@@ -374,6 +388,19 @@ final class DeskBeamStore: ObservableObject {
         virtualDisplay = display
         mirroredSourceID = source
         return display.displayID
+    }
+
+    /// At `fps`, else at 60 — `fps` then reads 60, so capture and encoder
+    /// never ask a display for frames it does not draw.
+    private static func makeVirtualDisplay(name: String, width: Int, height: Int, hiDPI: Bool, fps: inout Int) -> DeskBeamVirtualDisplay? {
+        func make(_ rate: Int) -> DeskBeamVirtualDisplay? {
+            DeskBeamVirtualDisplay(name: name, width: UInt32(width), height: UInt32(height), hiDPI: hiDPI, refreshRate: Double(rate))
+        }
+        if let display = make(fps) { return display }
+        guard fps != 60 else { return nil }
+        NSLog("Cyclop: DeskBeam virtual display refused %d Hz, using 60", fps)
+        fps = 60
+        return make(60)
     }
 
     /// Match PC undone now, for the fallback to a direct mirror.

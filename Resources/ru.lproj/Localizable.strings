@@ -321,8 +321,8 @@
 "Waiting for DeskBeam" = "Ждём DeskBeam";
 "Starting…" = "Запуск…";
 "Copy address" = "Скопировать адрес";
-"Sharing this screen" = "Экран показывается";
-"Connected — ready to share" = "Подключён — можно показывать";
+"Sharing now" = "Идёт показ";
+"Ready to share" = "Можно показывать";
 "Screen Recording permission is needed to share." = "Для показа нужно разрешение на запись экрана.";
 "Allow…" = "Разрешить…";
 "Mirror" = "Повтор";
@@ -355,4 +355,7 @@
 "Share copied text between this Mac and the PC" = "Общий буфер обмена с ПК (текст)";
 "macOS blocks remote control. Reset the old Accessibility entry." = "macOS блокирует управление. Сбросьте старую запись доступа.";
 "Reset & Allow" = "Сбросить и выдать";
+"Hz" = "Гц";
+"Extend always has the PC monitor's shape" = "В режиме «Расширение» дисплей всегда в пропорциях монитора ПК";
+"Frame rate. 120 is smoother on ProMotion and 144–165 Hz monitors; 60 sends half the frames. Applies from the next share." = "Частота кадров. 120 — плавнее на ProMotion и мониторах 144–165 Гц; 60 — вдвое меньше кадров. Применяется со следующего показа.";
 "Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop." = "Удалить старую запись Cyclop в Универсальном доступе и запросить доступ заново — затем включите Cyclop. Если предупреждение не исчезло, перезапустите Cyclop.";
