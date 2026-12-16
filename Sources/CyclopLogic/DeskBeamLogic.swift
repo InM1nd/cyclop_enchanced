@@ -26,6 +26,14 @@ public enum DeskBeamGeometry {
         }
         return (max(2, w & ~1), max(2, h & ~1))
     }
+    /// Whether two screens differ in shape by more than 1% — a 1366x768
+    /// laptop is 16:9 for this, a 3024x1964 MacBook is not. Unknown sizes
+    /// (zero) never differ: nothing to match.
+    public static func aspectDiffers(width: Int, height: Int, otherWidth: Int, otherHeight: Int) -> Bool {
+        guard width > 0, height > 0, otherWidth > 0, otherHeight > 0 else { return false }
+        let a = width * otherHeight, b = otherWidth * height
+        return abs(a - b) * 100 > max(a, b)
+    }
 }
 
 /// The 13 bytes in front of every binary video message.

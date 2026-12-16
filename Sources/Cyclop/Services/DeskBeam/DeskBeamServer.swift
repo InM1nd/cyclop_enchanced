@@ -57,6 +57,8 @@ final class DeskBeamServer: @unchecked Sendable {
         /// The viewer needs a fresh IDR: it just attached, asked for one, or
         /// frames were dropped under backpressure.
         case keyframeNeeded
+        /// Text copied on the PC (protocol §8), already size-checked.
+        case clipboardReceived(String)
     }
 
     /// Called on the main thread.
@@ -306,6 +308,11 @@ final class DeskBeamServer: @unchecked Sendable {
             if control === connection, let client = connection.client { emit(.controlConnected(client)) }
         case "viewer_closed":
             if control === connection { emit(.viewerClosed) }
+        case "clipboard":
+            // Only the current PC; oversized text is dropped, not truncated.
+            guard control === connection, let text = message["text"] as? String,
+                  !text.isEmpty, text.utf8.count <= DeskBeamClipboard.maxBytes else { return }
+            emit(.clipboardReceived(text))
         default:
             break
         }
@@ -455,6 +462,15 @@ final class DeskBeamServer: @unchecked Sendable {
             // Not re-sent now — only with the next keyframe, which a changed
             // config would make the viewer wait for anyway.
             self.rebuildVideoConfig()
+        }
+    }
+
+    /// Text copied on this Mac, to the authenticated PC (protocol §8).
+    func sendClipboard(_ text: String) {
+        guard text.utf8.count <= DeskBeamClipboard.maxBytes else { return }
+        queue.async {
+            guard let control = self.control, control.authenticated else { return }
+            self.send(["type": "clipboard", "text": text], on: control)
         }
     }
 

@@ -29,7 +29,9 @@ final class DeskBeamStore: ObservableObject {
     @Published private(set) var isStreaming = false {
         didSet { syncMacMute() }
     }
-    @Published private(set) var connectedClient: DeskBeamServer.Client?
+    @Published private(set) var connectedClient: DeskBeamServer.Client? {
+        didSet { syncClipboard() }
+    }
     @Published private(set) var pairedClients: [DeskBeamServer.PairedClient] = []
     @Published private(set) var pairingCode: String?
     /// The countdown is drawn from this by the pane's own clock: a published
@@ -60,7 +62,7 @@ final class DeskBeamStore: ObservableObject {
     @Published var controlEnabled: Bool {
         didSet {
             UserDefaults.standard.set(controlEnabled, forKey: Self.controlKey)
-            hasAccessibilityPermission = Self.canPostEvents()
+            refreshPermissions()
             guard isStreaming, controlEnabled != oldValue else { return }
             if !controlEnabled { input.reset() }
             server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
@@ -75,7 +77,25 @@ final class DeskBeamStore: ObservableObject {
         }
     }
 
+    /// Mirror onto a PC of another shape through a virtual display the
+    /// PC's size, which the Mac's own screen then mirrors: the PC is filled
+    /// edge to edge at 1:1 pixels, nothing cropped or stretched. Applies
+    /// from the next share.
+    @Published var matchPCAspect: Bool {
+        didSet { UserDefaults.standard.set(matchPCAspect, forKey: Self.matchPCKey) }
+    }
+
+    /// Copied text goes both ways while a PC is connected (protocol §8).
+    @Published var clipboardSyncEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(clipboardSyncEnabled, forKey: Self.clipboardKey)
+            syncClipboard()
+        }
+    }
+
     private static let modeKey = "deskBeamMode"
+    private static let matchPCKey = "deskBeamMatchPCAspect"
+    private static let clipboardKey = "deskBeamClipboardSync"
     private static let autoMuteKey = "deskBeamAutoMuteMac"
     private static let audioKey = "deskBeamAudio"
     private static let controlKey = "deskBeamControl"
@@ -86,9 +106,17 @@ final class DeskBeamStore: ObservableObject {
     private let capture = DeskBeamCapture()
     private let input = DeskBeamInput()
     private let macMute = DeskBeamAudioMute()
-    /// Extend mode's second monitor; it exists exactly while this is held.
+    private let clipboard = DeskBeamClipboard()
+    /// Extend mode's second monitor, or Match PC's mirror master; it exists
+    /// exactly while this is held.
     private var virtualDisplay: DeskBeamVirtualDisplay?
+    /// Match PC: the real display mirroring `virtualDisplay` this session.
+    /// Kept apart from `selectedDisplayID`, which the mirror set hides from
+    /// `NSScreen` — unmirroring must hit this one.
+    private var mirroredSourceID: CGDirectDisplayID?
     private var activity: NSObjectProtocol?
+    /// The last share's capture stop and display release, while running.
+    private var teardown: Task<Void, Never>?
     private var started = false
 
     private init() {
@@ -97,6 +125,8 @@ final class DeskBeamStore: ObservableObject {
         audioEnabled = defaults.object(forKey: Self.audioKey) as? Bool ?? true
         controlEnabled = defaults.bool(forKey: Self.controlKey)
         autoMuteMac = defaults.object(forKey: Self.autoMuteKey) as? Bool ?? true
+        matchPCAspect = defaults.object(forKey: Self.matchPCKey) as? Bool ?? true
+        clipboardSyncEnabled = defaults.object(forKey: Self.clipboardKey) as? Bool ?? true
         pairedClients = server.pairedClients
         server.onEvent = { [weak self] event in
             MainActor.assumeIsolated { self?.handle(event) }
@@ -135,17 +165,21 @@ final class DeskBeamStore: ObservableObject {
     /// Quit: the PC hears `stream_stop` and the display may sleep again.
     func shutdown() {
         // Now, not after the capture's async stop: the app is going away.
+        // Taken first, so the stop's own cleanup finds nothing left to do.
         let display = virtualDisplay
+        let source = mirroredSourceID
+        virtualDisplay = nil
+        mirroredSourceID = nil
         if isStreaming { stopStreaming(notifyPeer: false) }
         macMute.restore()
+        clipboard.stop()
         server.stop()
-        display?.invalidate()
+        Self.release(display, mirroredSource: source)
     }
 
     /// Permissions included: TCC sends no notification when they change.
     func refresh() {
-        hasScreenPermission = CGPreflightScreenCaptureAccess()
-        hasAccessibilityPermission = Self.canPostEvents()
+        refreshPermissions()
         refreshDisplays()
         if let port = port { localAddress = DeskBeamServer.localIPv4().map { "\($0):\(port)" } }
     }
@@ -154,6 +188,9 @@ final class DeskBeamStore: ObservableObject {
 
     /// Real screens only: the virtual one is Extend's, not something to mirror.
     private func refreshDisplays() {
+        // Match PC hides the mirrored screen from `NSScreen`: left alone,
+        // the selection would jump to the virtual display.
+        guard mirroredSourceID == nil else { return }
         let virtualID = virtualDisplay?.displayID
         availableDisplays = NSScreen.screens.compactMap { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
@@ -172,13 +209,21 @@ final class DeskBeamStore: ObservableObject {
             stopStreaming()
             return
         }
+        // The last share's display is still going away — while Match PC
+        // unmirrors, the main display is the dying virtual one. Start after.
+        if let teardown {
+            Task {
+                await teardown.value
+                if !isStreaming { toggleStreaming() }
+            }
+            return
+        }
         lastError = nil
         guard let client = connectedClient else {
             lastError = localized("No PC connected. Open DeskBeam on Windows or pair a PC.")
             return
         }
-        hasScreenPermission = CGPreflightScreenCaptureAccess()
-        hasAccessibilityPermission = Self.canPostEvents()
+        refreshPermissions()
         guard hasScreenPermission else {
             lastError = localized("Cyclop needs Screen Recording permission to share the screen.")
             return
@@ -204,7 +249,11 @@ final class DeskBeamStore: ObservableObject {
             virtualDisplay = display
             displayID = display.displayID
             target = DeskBeamGeometry.fitSize(sourceWidth: width, sourceHeight: height, maxWidth: 4096, maxHeight: 2304)
+        } else if matchPCAspect, let matched = beginMatchPC(source: displayID, client: client) {
+            displayID = matched
         }
+        let direct = (display: selectedDisplayID, target: target)
+        let matching = mirroredSourceID != nil
         let token = DeskBeamAuth.randomHex(bytes: 16)
         let audio = audioEnabled
         isStreaming = true
@@ -213,11 +262,32 @@ final class DeskBeamStore: ObservableObject {
             reason: "DeskBeam screen sharing"
         )
         Task {
+            var displayID = displayID
+            var target = target
             do {
-                let codec = try await capture.start(
-                    display: displayID, targetSize: target, audio: audio,
-                    hevc: client.supportsHEVC, waitForDisplay: mode == .extend
-                )
+                let codec: String
+                if matching {
+                    // The mirror set forms a moment after the call returns;
+                    // capturing before it settles races the reconfiguration.
+                    await Self.waitForMirror(of: direct.display, onto: displayID)
+                    target = Self.targetSize(display: displayID, client: client)
+                }
+                do {
+                    codec = try await capture.start(
+                        display: displayID, targetSize: target, audio: audio,
+                        hevc: client.supportsHEVC, waitForDisplay: mode == .extend || matching
+                    )
+                } catch where matching && isStreaming && mirroredSourceID != nil {
+                    // Match PC would not capture: a plain mirror, never no share.
+                    NSLog("Cyclop: DeskBeam Match PC capture failed (\(error.localizedDescription)), mirroring directly")
+                    endMatchPC()
+                    (displayID, target) = direct
+                    // Waited for: the screen rejoins the list once unmirrored.
+                    codec = try await capture.start(
+                        display: displayID, targetSize: target, audio: audio,
+                        hevc: client.supportsHEVC, waitForDisplay: true
+                    )
+                }
                 // Stopped while the capture was still spinning up.
                 guard isStreaming else { return await capture.stop() }
                 input.setDisplay(displayID)
@@ -247,11 +317,100 @@ final class DeskBeamStore: ObservableObject {
         activity = nil
         // The display goes once nothing captures it any more.
         let display = virtualDisplay
+        let source = mirroredSourceID
         virtualDisplay = nil
-        Task {
+        mirroredSourceID = nil
+        teardown = Task {
             await capture.stop()
-            display?.invalidate()
+            Self.release(display, mirroredSource: source)
+            teardown = nil
+            if source != nil { refreshDisplays() }
         }
+    }
+
+    // MARK: - Match PC
+
+    /// The virtual display `source` now mirrors, or nil — PC of the same
+    /// shape, unknown size, or any refusal along the way — to share `source`
+    /// directly. Nothing is left behind on failure.
+    private func beginMatchPC(source: CGDirectDisplayID, client: DeskBeamServer.Client) -> CGDirectDisplayID? {
+        let mode = CGDisplayCopyDisplayMode(source)
+        let sourceWidth = mode?.pixelWidth ?? CGDisplayPixelsWide(source)
+        let sourceHeight = mode?.pixelHeight ?? CGDisplayPixelsHigh(source)
+        guard DeskBeamGeometry.aspectDiffers(
+            width: sourceWidth, height: sourceHeight,
+            otherWidth: client.width, otherHeight: client.height
+        ) else { return nil }
+        // The PC's own pixels at 1x: a 1440p monitor gets a 1440p desktop,
+        // captured 1:1. 4K gets the @2x mode, or its text is too small to read.
+        guard let display = DeskBeamVirtualDisplay(
+            name: client.name.isEmpty ? "DeskBeam" : client.name,
+            width: UInt32(client.width), height: UInt32(client.height),
+            hiDPI: client.width >= 3840, refreshRate: 60
+        ) else {
+            NSLog("Cyclop: DeskBeam Match PC could not create a %dx%d display", client.width, client.height)
+            return nil
+        }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else {
+            display.invalidate()
+            return nil
+        }
+        let mirrored = CGConfigureDisplayMirrorOfDisplay(config, source, display.displayID)
+        guard mirrored == .success else {
+            NSLog("Cyclop: DeskBeam Match PC mirror refused (%d)", mirrored.rawValue)
+            CGCancelDisplayConfiguration(config)
+            display.invalidate()
+            return nil
+        }
+        // For the session, not for good: a crash removes the virtual display
+        // with the process, and a logout forgets the mirror.
+        let completed = CGCompleteDisplayConfiguration(config, .forSession)
+        guard completed == .success else {
+            NSLog("Cyclop: DeskBeam Match PC mirror failed to apply (%d)", completed.rawValue)
+            display.invalidate()
+            return nil
+        }
+        virtualDisplay = display
+        mirroredSourceID = source
+        return display.displayID
+    }
+
+    /// Match PC undone now, for the fallback to a direct mirror.
+    private func endMatchPC() {
+        let display = virtualDisplay
+        let source = mirroredSourceID
+        virtualDisplay = nil
+        mirroredSourceID = nil
+        Self.release(display, mirroredSource: source)
+    }
+
+    /// Unmirrors first, then removes the display — in that order on every
+    /// path, so the Mac's screen is its own again before its master goes.
+    private static func release(_ display: DeskBeamVirtualDisplay?, mirroredSource source: CGDirectDisplayID?) {
+        if let source {
+            var config: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&config) == .success, let config {
+                let status = CGConfigureDisplayMirrorOfDisplay(config, source, kCGNullDirectDisplay)
+                if status == .success {
+                    let completed = CGCompleteDisplayConfiguration(config, .forSession)
+                    if completed != .success { NSLog("Cyclop: DeskBeam unmirror failed to apply (%d)", completed.rawValue) }
+                } else {
+                    NSLog("Cyclop: DeskBeam unmirror refused (%d)", status.rawValue)
+                    CGCancelDisplayConfiguration(config)
+                }
+            }
+        }
+        display?.invalidate()
+    }
+
+    /// Up to two seconds for `source` to start mirroring `master`.
+    private static func waitForMirror(of source: CGDirectDisplayID, onto master: CGDirectDisplayID) async {
+        for _ in 0..<20 {
+            if CGDisplayMirrorsDisplay(source) == master { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        NSLog("Cyclop: DeskBeam Match PC mirror did not settle in 2 s")
     }
 
     func requestScreenPermission() {
@@ -261,6 +420,49 @@ final class DeskBeamStore: ObservableObject {
             NSWorkspace.shared.open(url)
         }
         hasScreenPermission = CGPreflightScreenCaptureAccess()
+    }
+
+    /// Only the two permission flags, each written only when it changed:
+    /// the pane polls this while the Accessibility warning shows.
+    func refreshPermissions() {
+        let screen = CGPreflightScreenCaptureAccess()
+        if screen != hasScreenPermission { hasScreenPermission = screen }
+        let access = Self.canPostEvents()
+        if access != hasAccessibilityPermission { hasAccessibilityPermission = access }
+    }
+
+    /// For a switch that reads on in System Settings but does nothing: the
+    /// entry was granted to an older build's signature, and flipping it off
+    /// and on keeps that signature. Deleting the entry is the only cure;
+    /// the prompt right after adds Cyclop back as it is signed now.
+    func resetAndRequestAccessibilityPermission() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.cyclop.app"
+        Task {
+            // Off the main thread, and finished before the prompt: asking
+            // while the stale entry still exists answers from that entry.
+            await Task.detached { Self.resetAccessibility(bundleID) }.value
+            requestAccessibilityPermission()
+        }
+    }
+
+    /// Best effort: a failure is logged and the prompt still follows.
+    nonisolated private static func resetAccessibility(_ bundleID: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "Accessibility", bundleID]
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            NSLog("Cyclop: DeskBeam tccutil did not run: \(error.localizedDescription)")
+            return
+        }
+        // Read before waiting: a full pipe would otherwise never let it exit.
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        NSLog("Cyclop: DeskBeam tccutil reset Accessibility %@ exited %d %@", bundleID, process.terminationStatus, message)
     }
 
     /// Remote control posts events as this app, which macOS only allows
@@ -280,8 +482,29 @@ final class DeskBeamStore: ObservableObject {
     /// Both gates `CGEvent.post` goes through. A switch shown on in System
     /// Settings can still be off for this build — the entry is tied to the
     /// signature it was granted to — and then both read false.
+    ///
+    /// Both are logged whenever either changes: if they ever disagree, the
+    /// log says which gate it was.
     private static func canPostEvents() -> Bool {
-        AXIsProcessTrusted() && CGPreflightPostEventAccess()
+        let ax = AXIsProcessTrusted()
+        let post = CGPreflightPostEventAccess()
+        let state = (ax ? 1 : 0) | (post ? 2 : 0)
+        if state != lastLoggedAccess {
+            lastLoggedAccess = state
+            NSLog("Cyclop: DeskBeam permissions ax=%d post=%d", ax ? 1 : 0, post ? 1 : 0)
+        }
+        return ax && post
+    }
+
+    private static var lastLoggedAccess = -1
+
+    /// Clipboard watched exactly while a PC is connected and sync is on.
+    private func syncClipboard() {
+        if isConnected, clipboardSyncEnabled {
+            clipboard.start { [server] text in server.sendClipboard(text) }
+        } else {
+            clipboard.stop()
+        }
     }
 
     /// Speakers off exactly while sound goes to the PC; called from every
@@ -349,6 +572,8 @@ final class DeskBeamStore: ObservableObject {
             input.reset()
         case .keyframeNeeded:
             capture.forceKeyframe()
+        case .clipboardReceived(let text):
+            if clipboardSyncEnabled { clipboard.write(text) }
         }
     }
 }

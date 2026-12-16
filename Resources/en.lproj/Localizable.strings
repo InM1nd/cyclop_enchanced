@@ -346,9 +346,15 @@
 "Add a second display the size of the PC's monitor" = "Add a second display the size of the PC's monitor";
 "Share system audio with the PC" = "Share system audio with the PC";
 "Let the PC control this Mac's mouse and keyboard" = "Let the PC control this Mac's mouse and keyboard";
-"macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop." = "macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop.";
 "Mute this Mac's speakers while its sound plays on the PC" = "Mute this Mac's speakers while its sound plays on the PC";
 "This Mac could not add a second display. Use Mirror instead." = "This Mac could not add a second display. Use Mirror instead.";
 "Forget %@" = "Forget %@";
 "%ld paired" = "%ld paired";
 "Type this code into DeskBeam on Windows" = "Type this code into DeskBeam on Windows";
+"Match PC" = "Match PC";
+"Match the PC monitor's aspect ratio (no black bars)" = "Match the PC monitor's aspect ratio (no black bars)";
+"Mute Mac" = "Mute Mac";
+"Share copied text between this Mac and the PC" = "Share copied text between this Mac and the PC";
+"macOS blocks remote control. Reset the old Accessibility entry." = "macOS blocks remote control. Reset the old Accessibility entry.";
+"Reset & Allow" = "Reset & Allow";
+"Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop." = "Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop.";

@@ -259,6 +259,10 @@ enum CyclopLogicCheck {
         expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 3840, sourceHeight: 2160, maxWidth: 1920, maxHeight: 1200), 1920, 1080), "fit limited by width")
         expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 1000, sourceHeight: 1, maxWidth: 100, maxHeight: 100), 100, 2), "fit floors at 2")
         expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 0, sourceHeight: 0, maxWidth: 100, maxHeight: 100), 2, 2), "fit survives an empty source")
+        expect(DeskBeamGeometry.aspectDiffers(width: 3024, height: 1964, otherWidth: 2560, otherHeight: 1440), "16:10 MacBook differs from a 16:9 PC")
+        expect(!DeskBeamGeometry.aspectDiffers(width: 1920, height: 1080, otherWidth: 2560, otherHeight: 1440), "16:9 matches 16:9")
+        expect(!DeskBeamGeometry.aspectDiffers(width: 1366, height: 768, otherWidth: 1920, otherHeight: 1080), "1366x768 counts as 16:9")
+        expect(!DeskBeamGeometry.aspectDiffers(width: 3024, height: 1964, otherWidth: 0, otherHeight: 0), "unknown PC size never differs")
 
         let header = DeskBeamFrameHeader(flags: 0x01, timestampUs: 0x0102_0304_0506_0708, seq: 0xA0B0_C0D0)
         let packed = header.encoded()

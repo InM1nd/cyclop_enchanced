@@ -89,7 +89,8 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         config.colorSpaceName = CGColorSpace.sRGB
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = true
-        config.queueDepth = 6
+        // Fewer surfaces in the pool, less time a frame waits in it.
+        config.queueDepth = 4
         config.capturesAudio = audio
         config.sampleRate = Self.sampleRate
         config.channelCount = Self.channelCount
@@ -230,14 +231,17 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         // 50 Mbps sends text keyframes at 42.8 dB Y-PSNR and deltas at
         // >= 46.2 dB, against H.264's 40.1 dB and 41.7 dB at 40 Mbps, in
         // ~9.9 ms a frame. 80 Mbps sharpened keyframes to 44.7 dB but really
-        // sent 80 Mbps on full-motion content; 50 held at 48.5.
+        // sent 80 Mbps on full-motion content; 50 held at 48.5. HEVC now
+        // averages 65 Mbps for sharper 1440p text and motion on a LAN; the
+        // per-second byte cap sits above it (80 Mbps) so the fallback rate
+        // controller is not clamped below the average it is asked for.
         let isHEVC = codec == kCMVideoCodecType_HEVC
         let properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: isHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
-            kVTCompressionPropertyKey_AverageBitRate: isHEVC ? 50_000_000 : 40_000_000,
-            kVTCompressionPropertyKey_DataRateLimits: [isHEVC ? 8_000_000 : 6_000_000, 1] as CFArray,
+            kVTCompressionPropertyKey_AverageBitRate: isHEVC ? 65_000_000 : 40_000_000,
+            kVTCompressionPropertyKey_DataRateLimits: [isHEVC ? 10_000_000 : 6_000_000, 1] as CFArray,
             kVTCompressionPropertyKey_Quality: 0.9,
             kVTCompressionPropertyKey_ExpectedFrameRate: 60,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: 3600,

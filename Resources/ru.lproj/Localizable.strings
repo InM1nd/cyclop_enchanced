@@ -344,9 +344,15 @@
 "Add a second display the size of the PC's monitor" = "Добавить второй дисплей размером с монитор ПК";
 "Share system audio with the PC" = "Передавать звук Mac на ПК";
 "Let the PC control this Mac's mouse and keyboard" = "Разрешить ПК управлять мышью и клавиатурой этого Mac";
-"macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop." = "macOS блокирует управление. В «Универсальном доступе» выключите и включите Cyclop или перезапустите его.";
 "Mute this Mac's speakers while its sound plays on the PC" = "Выключать звук на Mac, пока он играет на ПК";
 "This Mac could not add a second display. Use Mirror instead." = "Этот Mac не смог добавить второй дисплей. Используйте «Повтор».";
 "Forget %@" = "Забыть %@";
 "%ld paired" = "Связано ПК: %ld";
 "Type this code into DeskBeam on Windows" = "Введите код в DeskBeam на Windows";
+"Match PC" = "Под ПК";
+"Match the PC monitor's aspect ratio (no black bars)" = "Подогнать под пропорции монитора ПК (без чёрных полос)";
+"Mute Mac" = "Тихий Mac";
+"Share copied text between this Mac and the PC" = "Общий буфер обмена с ПК (текст)";
+"macOS blocks remote control. Reset the old Accessibility entry." = "macOS блокирует управление. Сбросьте старую запись доступа.";
+"Reset & Allow" = "Сбросить и выдать";
+"Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop." = "Удалить старую запись Cyclop в Универсальном доступе и запросить доступ заново — затем включите Cyclop. Если предупреждение не исчезло, перезапустите Cyclop.";

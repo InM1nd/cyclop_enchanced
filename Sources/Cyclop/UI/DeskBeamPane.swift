@@ -1,10 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Share this Mac with a Windows PC running DeskBeam, in three rows that fit
-/// the standard body: who is connected and the one button that shares; how
-/// (mirror or second monitor, sound, remote control); and whatever needs
-/// attention next — an error, a permission, a pairing code, or pairing.
+/// Share this Mac with a Windows PC running DeskBeam, in rows that fit the
+/// standard body: who is connected and the one button that shares; how
+/// (mirror or second monitor, sound, remote control, clipboard), with the
+/// switches that only matter for some of those on a line of their own; and
+/// whatever needs attention next — an error, a permission, a pairing code,
+/// or pairing. Every switch carries its name: no icon is left to guess.
 struct DeskBeamPane: View {
     @ObservedObject var beam: DeskBeamStore
     @State private var copied = false
@@ -16,16 +18,30 @@ struct DeskBeamPane: View {
     private static let failure = Color(red: 1.0, green: 0.55, blue: 0.45)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             status
             options
+            secondaryOptions
             context
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 2)
         // TCC sends no notification: a permission granted in System
-        // Settings is seen the next time the pane shows.
+        // Settings is seen the next time the pane shows…
         .onAppear { beam.refresh() }
+        // …or, while remote control waits on Accessibility, within 1.5 s.
+        // The id flips once access arrives, which ends the loop.
+        .task(id: awaitingAccessibility) {
+            guard awaitingAccessibility else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                beam.refreshPermissions()
+            }
+        }
+    }
+
+    private var awaitingAccessibility: Bool {
+        beam.controlEnabled && !beam.hasAccessibilityPermission
     }
 
     // MARK: - Row 1: status
@@ -128,20 +144,48 @@ struct DeskBeamPane: View {
                 isOn: $beam.audioEnabled,
                 help: localized("Share system audio with the PC")
             )
-            if beam.audioEnabled {
-                toggle(
-                    nil,
-                    icon: beam.autoMuteMac ? "laptopcomputer.slash" : "laptopcomputer",
-                    isOn: $beam.autoMuteMac,
-                    help: localized("Mute this Mac's speakers while its sound plays on the PC")
-                )
-            }
             toggle(
                 localized("Control"),
                 icon: "cursorarrow.motionlines",
                 isOn: $beam.controlEnabled,
                 help: localized("Let the PC control this Mac's mouse and keyboard")
             )
+            toggle(
+                localized("Clipboard"),
+                icon: "doc.on.clipboard",
+                isOn: $beam.clipboardSyncEnabled,
+                help: localized("Share copied text between this Mac and the PC")
+            )
+        }
+    }
+
+    /// Switches that refine one above: Match PC under Mirror, Mute Mac under
+    /// Audio. Gone when neither applies.
+    @ViewBuilder
+    private var secondaryOptions: some View {
+        if beam.mode == .mirror || beam.audioEnabled {
+            HStack(spacing: 6) {
+                if beam.mode == .mirror {
+                    toggle(
+                        localized("Match PC"),
+                        icon: "aspectratio",
+                        isOn: $beam.matchPCAspect,
+                        help: localized("Match the PC monitor's aspect ratio (no black bars)")
+                    )
+                    // Decided when sharing starts, like the mode.
+                    .disabled(beam.isStreaming)
+                    .opacity(beam.isStreaming ? 0.55 : 1)
+                }
+                Spacer(minLength: 0)
+                if beam.audioEnabled {
+                    toggle(
+                        localized("Mute Mac"),
+                        icon: beam.autoMuteMac ? "speaker.slash.fill" : "laptopcomputer",
+                        isOn: $beam.autoMuteMac,
+                        help: localized("Mute this Mac's speakers while its sound plays on the PC")
+                    )
+                }
+            }
         }
     }
 
@@ -167,13 +211,12 @@ struct DeskBeamPane: View {
         .help(help)
     }
 
-    /// No title: icon only, for a switch the tooltip explains.
-    private func toggle(_ title: String?, icon: String, isOn: Binding<Bool>, help: String) -> some View {
+    private func toggle(_ title: String, icon: String, isOn: Binding<Bool>, help: String) -> some View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
             Label {
-                if let title { Text(verbatim: title) }
+                Text(verbatim: title).lineLimit(1)
             } icon: {
                 Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             }
@@ -213,8 +256,11 @@ struct DeskBeamPane: View {
                 smallButton(localized("Allow…")) { beam.requestScreenPermission() }
             }
         } else if beam.controlEnabled, !beam.hasAccessibilityPermission {
-            notice(localized("macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
-                smallButton(localized("Allow…")) { beam.requestAccessibilityPermission() }
+            notice(localized("macOS blocks remote control. Reset the old Accessibility entry."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
+                smallButton(localized("Reset & Allow"), icon: "arrow.counterclockwise") {
+                    beam.resetAndRequestAccessibilityPermission()
+                }
+                .help(localized("Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop."))
             }
         } else if let code = beam.pairingCode, let expiresAt = beam.pairingExpiresAt {
             pairingCode(code, expiresAt: expiresAt)
