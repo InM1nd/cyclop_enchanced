@@ -269,3 +269,138 @@ public enum DeskBeamAuth {
         data.map { String(format: "%02x", $0) }.joined()
     }
 }
+
+/// Cursor shape sync (protocol §5.1): the pointer as straight RGBA, keyed
+/// by a hash so the PC gets each bitmap once per viewer.
+public enum DeskBeamCursorBitmap {
+    /// Largest edge the protocol allows.
+    public static let maxSide = 64
+
+    /// Premultiplied RGBA (what Core Graphics draws) to straight RGBA, in
+    /// place. Fully transparent pixels become all zero.
+    public static func unpremultiply(_ rgba: inout [UInt8]) {
+        for i in stride(from: 0, to: rgba.count - 3, by: 4) {
+            let a = Int(rgba[i + 3])
+            if a == 0 {
+                rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0
+            } else if a < 255 {
+                for c in 0..<3 { rgba[i + c] = UInt8(min(255, (Int(rgba[i + c]) * 255 + a / 2) / a)) }
+            }
+        }
+    }
+
+    /// Pixel size and hotspot for a `width`×`height` point image: 2x when it
+    /// still fits in 64, else scaled down to fit, aspect kept; the hotspot
+    /// scaled the same way and clamped onto the bitmap.
+    public static func layout(width: Double, height: Double, hotX: Double, hotY: Double)
+        -> (width: Int, height: Int, hotX: Int, hotY: Int, scale: Double)?
+    {
+        guard width > 0, height > 0, width.isFinite, height.isFinite else { return nil }
+        let scale = min(2, Double(maxSide) / max(width, height))
+        let w = max(1, min(maxSide, Int((width * scale).rounded())))
+        let h = max(1, min(maxSide, Int((height * scale).rounded())))
+        func clamp(_ v: Double, _ upper: Int) -> Int {
+            v.isFinite ? min(max(Int((v * scale).rounded(.down)), 0), upper - 1) : 0
+        }
+        return (w, h, clamp(hotX, w), clamp(hotY, h), scale)
+    }
+
+    /// FNV-1a 64 over width, height, hotX, hotY (each UInt16 big-endian),
+    /// then the RGBA bytes — as 16 lowercase hex characters.
+    public static func hash(width: Int, height: Int, hotX: Int, hotY: Int, rgba: [UInt8]) -> String {
+        var h = fnv1aOffset
+        for v in [width, height, hotX, hotY] {
+            let u = UInt16(truncatingIfNeeded: v)
+            h = fnv1a(h, UInt8(u >> 8)); h = fnv1a(h, UInt8(u & 0xFF))
+        }
+        for b in rgba { h = fnv1a(h, b) }
+        return hex64(h)
+    }
+
+    public static let fnv1aOffset: UInt64 = 0xcbf2_9ce4_8422_2325
+
+    @inline(__always) public static func fnv1a(_ h: UInt64, _ byte: UInt8) -> UInt64 {
+        (h ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
+    }
+
+    public static func hex64(_ v: UInt64) -> String {
+        let s = String(v, radix: 16)
+        return String(repeating: "0", count: 16 - s.count) + s
+    }
+}
+
+/// VideoToolbox long-term reference bookkeeping (protocol §5.2). The
+/// encoder picks which frames are LTRs and hands back a token for each;
+/// the viewer acknowledges the highest `seq` it decoded. After frames were
+/// dropped, a P frame off an acknowledged LTR repairs the picture instead
+/// of a full IDR.
+///
+/// ponytail: plain `<=` on `seq`, which wraps after ~414 days at 120 fps.
+public struct DeskBeamLTRTracker {
+    /// Unacknowledged LTRs kept. Once acks flow, VideoToolbox tags nearly
+    /// every frame (measured on an M5), and an ack trails by ~150 ms plus
+    /// the round trip: 256 frames is two seconds at 120 fps.
+    public static let maxPending = 256
+    /// Acknowledged LTRs kept; the encoder only needs the newest few.
+    public static let maxTokens = 8
+
+    public private(set) var pending: [(token: Int, seq: UInt32)] = []
+    /// Oldest first.
+    public private(set) var acknowledged: [Int] = []
+    public private(set) var lastAcknowledgedSeq: UInt32?
+    private var unreported: [Int] = []
+    /// Between a recovery request and its refresh frame: frames still coming
+    /// out of the encoder are dropped by the server, so their LTRs must not
+    /// count as acknowledged later.
+    private var discarding = false
+
+    public init() {}
+
+    /// IDR or new viewer: nothing before it can be referenced any more.
+    public mutating func reset() {
+        pending.removeAll()
+        acknowledged.removeAll()
+        unreported.removeAll()
+        lastAcknowledgedSeq = nil
+        discarding = false
+    }
+
+    /// An output frame carried an LTR token.
+    public mutating func record(token: Int, seq: UInt32) {
+        guard !discarding else { return }
+        pending.append((token, seq))
+        if pending.count > Self.maxPending { pending.removeFirst(pending.count - Self.maxPending) }
+    }
+
+    /// The viewer decoded everything up to `seq`. Only the newest LTR it
+    /// covers is acknowledged — the freshest picture to refresh from.
+    public mutating func acknowledge(seq: UInt32) {
+        if let last = lastAcknowledgedSeq, seq <= last { return }
+        lastAcknowledgedSeq = seq
+        guard let newest = pending.last(where: { $0.seq <= seq })?.token else { return }
+        pending.removeAll { $0.seq <= seq }
+        acknowledged.append(newest)
+        unreported.append(newest)
+        if acknowledged.count > Self.maxTokens { acknowledged.removeFirst(acknowledged.count - Self.maxTokens) }
+    }
+
+    /// Newly acknowledged tokens for the encoder, once each.
+    public mutating func takeUnreported() -> [Int] {
+        defer { unreported.removeAll() }
+        return unreported
+    }
+
+    /// Tokens to refresh from, or nil when an IDR is the only way back.
+    /// Unacknowledged LTRs are forgotten: they may be among the dropped.
+    public mutating func beginRecovery() -> [Int]? {
+        pending.removeAll()
+        unreported.removeAll()
+        discarding = true
+        return acknowledged.isEmpty ? nil : acknowledged
+    }
+
+    /// The refresh (or an IDR) came out: LTRs count again from here.
+    public mutating func recoveryEmitted() {
+        discarding = false
+    }
+}

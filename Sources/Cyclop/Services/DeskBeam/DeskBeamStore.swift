@@ -3,6 +3,7 @@ import ApplicationServices
 import CyclopLogic
 import DeskBeamVirtualDisplay
 import Foundation
+import os
 
 /// DeskBeam for the panel and the menu: one-click sharing of this Mac's
 /// screen — mirrored, or as a second monitor sized to the PC's — to a
@@ -27,7 +28,10 @@ final class DeskBeamStore: ObservableObject {
     }
 
     @Published private(set) var isStreaming = false {
-        didSet { syncMacMute() }
+        didSet {
+            syncMacMute()
+            syncCursor()
+        }
     }
     @Published private(set) var connectedClient: DeskBeamServer.Client? {
         didSet { syncClipboard() }
@@ -63,6 +67,7 @@ final class DeskBeamStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(controlEnabled, forKey: Self.controlKey)
             refreshPermissions()
+            syncCursor()
             guard isStreaming, controlEnabled != oldValue else { return }
             if !controlEnabled { input.reset() }
             // The PC draws its own pointer while it controls: none in the picture.
@@ -118,6 +123,12 @@ final class DeskBeamStore: ObservableObject {
     private let input = DeskBeamInput()
     private let macMute = DeskBeamAudioMute()
     private let clipboard = DeskBeamClipboard()
+    private lazy var cursor = DeskBeamCursor { [server] hash, width, height, hotX, hotY, rgba in
+        server.setCursor(hash: hash, width: width, height: height, hotX: hotX, hotY: hotY, rgba: rgba)
+    }
+    /// Public in the unified log, unlike `NSLog`'s arguments: Match PC's
+    /// geometry has to be readable from `log show` to be checked at all.
+    private static let log = Logger(subsystem: "com.cyclop.app", category: "DeskBeam")
     /// Extend mode's second monitor, or Match PC's mirror master; it exists
     /// exactly while this is held.
     private var virtualDisplay: DeskBeamVirtualDisplay?
@@ -149,8 +160,12 @@ final class DeskBeamStore: ObservableObject {
         capture.onConfig = { [server] codec, codecType, width, height, fps in
             server.setVideoConfig(codec: codec, codecType: codecType, width: width, height: height, fps: fps)
         }
-        capture.onFrame = { [server] frame, isKeyframe in
-            server.sendFrame(frame, isKeyframe: isKeyframe)
+        capture.onFrame = { [server] frame, isKeyframe, isRecovery in
+            server.sendFrame(frame, isKeyframe: isKeyframe, isRecovery: isRecovery)
+        }
+        // Acks steer the encoder's LTRs: straight there, not via main.
+        server.onFrameAck = { [capture] seq in
+            capture.acknowledgeFrame(seq: seq)
         }
         capture.onAudio = { [server] packet in
             server.sendAudio(packet)
@@ -265,18 +280,15 @@ final class DeskBeamStore: ObservableObject {
             virtualDisplay = display
             displayID = display.displayID
             target = DeskBeamGeometry.fitSize(sourceWidth: width, sourceHeight: height, maxWidth: 4096, maxHeight: 2304)
-        } else if matchPCAspect, let matched = beginMatchPC(source: displayID, client: client, fps: &fps) {
-            displayID = matched
         }
         let direct = (display: selectedDisplayID, target: target)
-        let matching = mirroredSourceID != nil
+        let wantsMatch = mode == .mirror && matchPCAspect
         let token = DeskBeamAuth.randomHex(bytes: 16)
         let audio = audioEnabled
         let control = controlEnabled
         let wired = server.isWiredConnection
         let bitrate = wired ? DeskBeamCapture.wiredBitrate : DeskBeamCapture.wirelessBitrate
         NSLog("Cyclop: DeskBeam link wired=%d, HEVC %ld Mbps", wired ? 1 : 0, bitrate / 1_000_000)
-        let rate = fps
         isStreaming = true
         activity = ProcessInfo.processInfo.beginActivity(
             options: .idleDisplaySleepDisabled,
@@ -285,28 +297,44 @@ final class DeskBeamStore: ObservableObject {
         Task {
             var displayID = displayID
             var target = target
+            var rate = fps
             do {
                 let codec: String
-                if matching {
+                var matching = false
+                if wantsMatch, let matched = await beginMatchPC(source: displayID, client: client, fps: &rate) {
                     // The mirror set forms a moment after the call returns;
                     // capturing before it settles races the reconfiguration.
-                    await Self.waitForMirror(of: direct.display, onto: displayID)
-                    target = Self.targetSize(display: displayID, client: client)
+                    if await Self.waitForMirror(of: direct.display, onto: matched) {
+                        matching = true
+                        displayID = matched
+                        // The PC's own size, never read back from the virtual
+                        // display: macOS 26 answers NULL for its mode on
+                        // later shares, and the fallback reads points.
+                        target = DeskBeamGeometry.fitSize(sourceWidth: client.width, sourceHeight: client.height, maxWidth: 4096, maxHeight: 2304)
+                        Self.logMirror(source: direct.display, master: matched, target: target)
+                    } else if isStreaming {
+                        Self.log.error("Match PC: display \(direct.display, privacy: .public) never mirrored \(matched, privacy: .public), sharing it directly")
+                        endMatchPC()
+                    }
                 }
+                // Stopped while Match PC was setting up.
+                guard isStreaming else { return }
                 do {
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, showsCursor: !control, bitrate: bitrate, waitForDisplay: mode == .extend || matching
+                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate,
+                        waitForDisplay: mode == .extend || wantsMatch
                     )
                 } catch where matching && isStreaming && mirroredSourceID != nil {
                     // Match PC would not capture: a plain mirror, never no share.
-                    NSLog("Cyclop: DeskBeam Match PC capture failed (\(error.localizedDescription)), mirroring directly")
+                    Self.log.error("Match PC capture failed (\(error.localizedDescription, privacy: .public)), mirroring directly at \(direct.target.width, privacy: .public)x\(direct.target.height, privacy: .public)")
                     endMatchPC()
                     (displayID, target) = direct
                     // Waited for: the screen rejoins the list once unmirrored.
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, showsCursor: !control, bitrate: bitrate, waitForDisplay: true
+                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate,
+                        waitForDisplay: true
                     )
                 }
                 // Stopped while the capture was still spinning up.
@@ -353,48 +381,99 @@ final class DeskBeamStore: ObservableObject {
     // MARK: - Match PC
 
     /// The virtual display `source` now mirrors, or nil — PC of the same
-    /// shape, unknown size, or any refusal along the way — to share `source`
-    /// directly. Nothing is left behind on failure.
-    private func beginMatchPC(source: CGDirectDisplayID, client: DeskBeamServer.Client, fps: inout Int) -> CGDirectDisplayID? {
+    /// shape, unknown size, stopped meanwhile, or any refusal along the way
+    /// — to share `source` directly. Nothing is left behind on failure.
+    ///
+    /// Waits before mirroring: configured in the same main-thread turn that
+    /// created the display, the mirror named a master this process had not
+    /// heard of yet — WindowServer logged `make mirror: 0x1 of primary: 0`,
+    /// "No valid display config commands detected", the configuration
+    /// failed, and every Match PC share fell back to the pillarboxed direct
+    /// mirror. The display-added notifications arrive on the main run loop.
+    private func beginMatchPC(source: CGDirectDisplayID, client: DeskBeamServer.Client, fps: inout Int) async -> CGDirectDisplayID? {
         let mode = CGDisplayCopyDisplayMode(source)
         let sourceWidth = mode?.pixelWidth ?? CGDisplayPixelsWide(source)
         let sourceHeight = mode?.pixelHeight ?? CGDisplayPixelsHigh(source)
         guard DeskBeamGeometry.aspectDiffers(
             width: sourceWidth, height: sourceHeight,
             otherWidth: client.width, otherHeight: client.height
-        ) else { return nil }
+        ) else {
+            Self.log.notice("Match PC: \(sourceWidth, privacy: .public)x\(sourceHeight, privacy: .public) already the PC's shape")
+            return nil
+        }
         // The PC's own pixels at 1x: a 1440p monitor gets a 1440p desktop,
         // captured 1:1. 4K gets the @2x mode, or its text is too small to read.
         guard let display = Self.makeVirtualDisplay(
             name: client.name.isEmpty ? "DeskBeam" : client.name,
             width: client.width, height: client.height, hiDPI: client.width >= 3840, fps: &fps
         ) else {
-            NSLog("Cyclop: DeskBeam Match PC could not create a %dx%d display", client.width, client.height)
+            Self.log.error("Match PC could not create a \(client.width, privacy: .public)x\(client.height, privacy: .public) display")
             return nil
         }
+        // Held from now, so a stop meanwhile removes it like any other.
+        virtualDisplay = display
+        let master = display.displayID
+        func abandoned() -> Bool { !isStreaming || virtualDisplay !== display }
+        func giveUp() -> CGDirectDisplayID? {
+            if virtualDisplay === display { virtualDisplay = nil }
+            display.invalidate()
+            return nil
+        }
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if abandoned() { return giveUp() }
+            if Self.isOnline(master) { break }
+        }
+        for attempt in 1...3 {
+            if Self.mirror(source, onto: master) {
+                mirroredSourceID = source
+                let rate = fps
+                Self.log.notice("Match PC: \(source, privacy: .public) mirrors \(master, privacy: .public) (\(client.width, privacy: .public)x\(client.height, privacy: .public) @ \(rate, privacy: .public) Hz), attempt \(attempt, privacy: .public)")
+                return master
+            }
+            // A refusal right after the display appeared is worth another
+            // try once the run loop has delivered what changed.
+            try? await Task.sleep(for: .milliseconds(250))
+            if abandoned() { return giveUp() }
+        }
+        return giveUp()
+    }
+
+    private static func isOnline(_ display: CGDirectDisplayID) -> Bool {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains(display) && CGDisplayBounds(display).width > 0
+    }
+
+    /// One `source` → `master` mirror configuration, for the session.
+    private static func mirror(_ source: CGDirectDisplayID, onto master: CGDirectDisplayID) -> Bool {
         var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let config else {
-            display.invalidate()
-            return nil
-        }
-        let mirrored = CGConfigureDisplayMirrorOfDisplay(config, source, display.displayID)
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
+        let mirrored = CGConfigureDisplayMirrorOfDisplay(config, source, master)
         guard mirrored == .success else {
-            NSLog("Cyclop: DeskBeam Match PC mirror refused (%d)", mirrored.rawValue)
+            log.error("Match PC mirror refused (\(mirrored.rawValue, privacy: .public))")
             CGCancelDisplayConfiguration(config)
-            display.invalidate()
-            return nil
+            return false
         }
         // For the session, not for good: a crash removes the virtual display
         // with the process, and a logout forgets the mirror.
         let completed = CGCompleteDisplayConfiguration(config, .forSession)
-        guard completed == .success else {
-            NSLog("Cyclop: DeskBeam Match PC mirror failed to apply (%d)", completed.rawValue)
-            display.invalidate()
-            return nil
-        }
-        virtualDisplay = display
-        mirroredSourceID = source
-        return display.displayID
+        if completed != .success { log.error("Match PC mirror failed to apply (\(completed.rawValue, privacy: .public))") }
+        return completed == .success
+    }
+
+    /// What the mirror set really is, for checking Match PC from the log:
+    /// the master should be the virtual display at the PC's size.
+    private static func logMirror(source: CGDirectDisplayID, master: CGDirectDisplayID, target: (width: Int, height: Int)) {
+        let bounds = CGDisplayBounds(master)
+        log.notice("""
+            Match PC: source \(source, privacy: .public) mirrors \(CGDisplayMirrorsDisplay(source), privacy: .public), \
+            primary \(CGDisplayPrimaryDisplay(source), privacy: .public), main \(CGMainDisplayID(), privacy: .public); \
+            master \(master, privacy: .public) bounds \(Int(bounds.width), privacy: .public)x\(Int(bounds.height), privacy: .public), \
+            pixels \(CGDisplayPixelsWide(master), privacy: .public)x\(CGDisplayPixelsHigh(master), privacy: .public); \
+            encoding \(target.width, privacy: .public)x\(target.height, privacy: .public)
+            """)
     }
 
     /// At `fps`, else at 60 — `fps` then reads 60, so capture and encoder
@@ -439,12 +518,12 @@ final class DeskBeamStore: ObservableObject {
     }
 
     /// Up to two seconds for `source` to start mirroring `master`.
-    private static func waitForMirror(of source: CGDirectDisplayID, onto master: CGDirectDisplayID) async {
+    private static func waitForMirror(of source: CGDirectDisplayID, onto master: CGDirectDisplayID) async -> Bool {
         for _ in 0..<20 {
-            if CGDisplayMirrorsDisplay(source) == master { return }
+            if CGDisplayMirrorsDisplay(source) == master { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        NSLog("Cyclop: DeskBeam Match PC mirror did not settle in 2 s")
+        return false
     }
 
     func requestScreenPermission() {
@@ -547,10 +626,17 @@ final class DeskBeamStore: ObservableObject {
         if isStreaming, audioEnabled, autoMuteMac { macMute.mute() } else { macMute.restore() }
     }
 
+    /// The pointer's shape goes to the PC exactly while it draws its own:
+    /// streaming with control on. No timer otherwise.
+    private func syncCursor() {
+        if isStreaming, controlEnabled { cursor.start() } else { cursor.stop() }
+    }
+
     /// The display's real pixels fitted into the PC's screen, capped at what
     /// the encoders accept. Never upscaled, never below the PC's own size
     /// unless the aspect differs: a 3024x1964 MacBook fits a 1440p PC as
-    /// 2216x1440, pillarboxed — Extend is the edge-to-edge 16:9 option.
+    /// 2216x1440, pillarboxed — Match PC and Extend are the edge-to-edge
+    /// options. Real displays only: a virtual one's mode can read NULL.
     private static func targetSize(display: CGDirectDisplayID, client: DeskBeamServer.Client) -> (width: Int, height: Int) {
         let mode = CGDisplayCopyDisplayMode(display)
         let sourceWidth = mode?.pixelWidth ?? CGDisplayPixelsWide(display)
@@ -606,6 +692,8 @@ final class DeskBeamStore: ObservableObject {
             input.reset()
         case .keyframeNeeded:
             capture.forceKeyframe()
+        case .recoveryNeeded:
+            capture.forceRecovery()
         case .clipboardReceived(let text):
             if clipboardSyncEnabled { clipboard.write(text) }
         }

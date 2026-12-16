@@ -5,7 +5,7 @@ import os
 import ScreenCaptureKit
 import VideoToolbox
 
-/// One display in, header-prefixed HEVC or H.264 Annex B access units out — and,
+/// One display in, header-prefixed HEVC (Main or Main 10) or H.264 Annex B access units out — and,
 /// when asked, the Mac's system audio as header-prefixed PCM.
 ///
 /// ScreenCaptureKit hands frames to `queue`, they are encoded there, and
@@ -25,11 +25,13 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
     }
 
-    /// The codec string (`hvc1…`/`avc1…`), its family (`hevc`/`h264`),
+    /// The codec string (`hvc1…`/`avc1…`), its family (`hevc10`/`hevc`/`h264`),
     /// size and frame rate to announce before the next keyframe.
     var onConfig: ((_ codec: String, _ codecType: String, _ width: Int, _ height: Int, _ fps: Int) -> Void)?
-    /// A complete frame: 13-byte header, then Annex B.
-    var onFrame: ((_ frame: Data, _ isKeyframe: Bool) -> Void)?
+    /// A complete frame: 13-byte header, then Annex B. `isRecovery`: a P
+    /// frame off an acknowledged long-term reference, asked for by
+    /// `forceRecovery` — it decodes after dropped frames, like a keyframe.
+    var onFrame: ((_ frame: Data, _ isKeyframe: Bool, _ isRecovery: Bool) -> Void)?
     /// A complete audio packet: 13-byte header, then interleaved Int16LE.
     var onAudio: ((_ packet: Data) -> Void)?
     /// The system stopped the stream on its own (display gone, permission pulled).
@@ -39,6 +41,10 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// or anything else. Wi-Fi gets smaller keyframes — less airtime per IDR.
     static let wiredBitrate = 65_000_000
     static let wirelessBitrate = 40_000_000
+
+    /// Public and persisted, unlike `NSLog`'s arguments: what was really
+    /// captured and encoded has to be readable from `log show`.
+    private static let log = Logger(subsystem: "com.cyclop.app", category: "DeskBeam")
 
     static let sampleRate = 48000
     static let channelCount = 2
@@ -61,8 +67,16 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastPTS = CMTime.invalid
     private var forceKey = true
+    /// Next frame repairs the viewer's picture from an acknowledged LTR.
+    private var recover = false
     /// The rate this capture was started at; written before capture starts.
     private var fps = 60
+    /// `hevc10`, `hevc` or `h264`, and whether the encoder took `EnableLTR`;
+    /// written before capture starts.
+    private var codecType = "h264"
+    private var ltrEnabled = false
+    /// From the encoder's callbacks, `queue` and the server's acks alike.
+    private let ltr = OSAllocatedUnfairLock(initialState: DeskBeamLTRTracker())
 
     // Touched only from VideoToolbox's output callbacks, which are serial.
     private var seq: UInt32 = 0
@@ -73,12 +87,13 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
 
     /// `waitForDisplay`: the display was only just created — a virtual one
     /// — and ScreenCaptureKit lists it a moment later than CoreGraphics.
-    /// `hevc`: the viewer decodes it. Returns the codec family actually
-    /// used — `"h264"` when this Mac's HEVC encoder refused. `showsCursor`:
+    /// `hevc`/`hevc10`: the viewer decodes it (protocol §2: hevc10 first).
+    /// Returns the codec family actually used — `"hevc"` when Main 10 was
+    /// refused, `"h264"` when HEVC was. `showsCursor`:
     /// off while the PC controls the Mac and draws its own pointer.
     /// `bitrate`: HEVC's average; H.264 keeps its own.
     @discardableResult
-    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, showsCursor: Bool, bitrate: Int, waitForDisplay: Bool = false) async throws -> String {
+    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, hevc10: Bool, showsCursor: Bool, bitrate: Int, waitForDisplay: Bool = false) async throws -> String {
         await stop()
         var display: SCDisplay?
         let deadline = Date().addingTimeInterval(waitForDisplay ? 3 : 0)
@@ -88,6 +103,11 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             if display == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
         } while display == nil && Date() < deadline
         guard let display else { throw CaptureError.displayNotFound }
+        Self.log.notice("""
+            Capturing display \(displayID, privacy: .public): SCDisplay \(display.width, privacy: .public)x\(display.height, privacy: .public), \
+            frame \(Int(display.frame.width), privacy: .public)x\(Int(display.frame.height), privacy: .public), \
+            encoding \(targetSize.width, privacy: .public)x\(targetSize.height, privacy: .public)
+            """)
 
         let config = SCStreamConfiguration()
         config.width = targetSize.width
@@ -96,7 +116,6 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         // smaller, rather than point-sized pixels scaled up.
         config.captureResolution = .best
         config.scalesToFit = true
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         // Matches the 709 tags the encoder writes into the stream.
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.colorSpaceName = CGColorSpace.sRGB
@@ -111,32 +130,64 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         config.excludesCurrentProcessAudio = true
         audioEnabled.withLock { $0 = audio }
 
-        let codecType = try queue.sync {
+        var codecType = try queue.sync {
             origin = CMClockGetTime(CMClockGetHostTimeClock())
             seq = 0
             droppedFrames = 0
             keyframes = 0
             lastDiagnostics = .now
             forceKey = true
+            recover = false
+            ltr.withLock { $0.reset() }
             lastPixelBuffer = nil
             lastPTS = .invalid
             self.fps = fps
-            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc, bitrate: bitrate)
+            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc, hevc10: hevc10, bitrate: bitrate)
             session = made.session
+            self.codecType = made.codecType
+            ltrEnabled = made.ltr
             return made.codecType
         }
 
+        // 10-bit capture for Main 10. ScreenCaptureKit does not list x420
+        // among its formats: if it refuses, 420v into an 8-bit session —
+        // fed 420v, a Main 10 session quietly writes a Main SPS (measured
+        // on an M5), which the viewer must not be told is 10-bit.
+        let formats = codecType == "hevc10"
+            ? [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+            : [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
         let filter = SCContentFilter(display: display, excludingWindows: [])
-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        // Always attached: audio switched on mid-stream only flips the config.
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
-        do {
-            try await stream.startCapture()
-        } catch {
-            queue.sync { teardownSession() }
-            throw error
+        var started: SCStream?
+        for format in formats {
+            config.pixelFormat = format
+            let stream = SCStream(filter: filter, configuration: config, delegate: self)
+            do {
+                try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+                // Always attached: audio switched on mid-stream only flips the config.
+                try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+                try await stream.startCapture()
+                started = stream
+                break
+            } catch {
+                try? stream.removeStreamOutput(self, type: .screen)
+                try? stream.removeStreamOutput(self, type: .audio)
+                guard format != formats.last else {
+                    queue.sync { teardownSession() }
+                    throw error
+                }
+                Self.log.error("Capture refused pixel format \(Self.fourCC(format), privacy: .public) (\(error.localizedDescription, privacy: .public)), trying 8-bit")
+                codecType = try queue.sync {
+                    teardownSession()
+                    let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: true, hevc10: false, bitrate: bitrate)
+                    session = made.session
+                    self.codecType = made.codecType
+                    ltrEnabled = made.ltr
+                    return made.codecType
+                }
+            }
         }
+        guard let stream = started else { throw CaptureError.displayNotFound }
+        Self.log.notice("Capture \(codecType, privacy: .public) from \(Self.fourCC(config.pixelFormat), privacy: .public), LTR \(self.ltrEnabled ? "on" : "off", privacy: .public)")
         queue.sync {
             self.stream = stream
             self.config = config
@@ -189,15 +240,42 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
     }
 
-    /// Next frame is an IDR — now, from the last picture, if the screen is still.
+    /// Next frame is an IDR with its parameter sets — new viewer, codec
+    /// reset, `request_keyframe` — now, from the last picture, if the
+    /// screen is still. LTRs from before it no longer count.
     func forceKeyframe() {
         queue.async {
             self.forceKey = true
-            if let buffer = self.lastPixelBuffer {
-                let now = CMClockGetTime(CMClockGetHostTimeClock())
-                self.encode(buffer, pts: self.lastPTS.isValid && now <= self.lastPTS ? CMTimeAdd(self.lastPTS, CMTime(value: 1, timescale: 600)) : now)
-            }
+            self.recover = false
+            self.ltr.withLock { $0.reset() }
+            self.reencodeLast()
         }
+    }
+
+    /// Frames were dropped under the viewer that is still decoding: a P
+    /// frame off an LTR it acknowledged repairs the picture for a fraction
+    /// of an IDR's bytes. An IDR when there is no such LTR.
+    func forceRecovery() {
+        queue.async {
+            if self.ltrEnabled { self.recover = true } else { self.forceKey = true }
+            self.reencodeLast()
+        }
+    }
+
+    /// The viewer decoded up to `seq` (protocol §5.2). Any thread.
+    func acknowledgeFrame(seq: UInt32) {
+        ltr.withLock { $0.acknowledge(seq: seq) }
+    }
+
+    /// On `queue`.
+    private func reencodeLast() {
+        guard let buffer = lastPixelBuffer else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        encode(buffer, pts: lastPTS.isValid && now <= lastPTS ? CMTimeAdd(lastPTS, CMTime(value: 1, timescale: 600)) : now)
+    }
+
+    private static func fourCC(_ code: OSType) -> String {
+        String(bytes: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }, encoding: .ascii) ?? "\(code)"
     }
 
     private func teardownSession() {
@@ -209,18 +287,29 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         lastPixelBuffer = nil
     }
 
-    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool, bitrate: Int) throws -> (session: VTCompressionSession, codecType: String) {
-        if hevc {
+    /// Main 10, else Main, else H.264 — each only if the viewer decodes it.
+    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool, hevc10: Bool, bitrate: Int) throws -> (session: VTCompressionSession, codecType: String, ltr: Bool) {
+        if hevc10 {
             do {
-                return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, bitrate: bitrate), "hevc")
+                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: true, bitrate: bitrate)
+                return (made.session, "hevc10", made.ltr)
+            } catch {
+                log.error("HEVC Main 10 unavailable (\(error.localizedDescription, privacy: .public)), trying 8-bit")
+            }
+        }
+        if hevc || hevc10 {
+            do {
+                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: false, bitrate: bitrate)
+                return (made.session, "hevc", made.ltr)
             } catch {
                 NSLog("Cyclop: DeskBeam HEVC encoder unavailable (\(error.localizedDescription)), using H.264")
             }
         }
-        return (try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264, bitrate: bitrate), "h264")
+        let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264, tenBit: false, bitrate: bitrate)
+        return (made.session, "h264", made.ltr)
     }
 
-    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType, bitrate: Int) throws -> VTCompressionSession {
+    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType, tenBit: Bool, bitrate: Int) throws -> (session: VTCompressionSession, ltr: Bool) {
         func create(_ spec: [CFString: Any]) -> (OSStatus, VTCompressionSession?) {
             var session: VTCompressionSession?
             let status = VTCompressionSessionCreate(
@@ -248,6 +337,19 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
         guard status == noErr, let session else { throw CaptureError.encoder(status) }
 
+        let isHEVC = codec == kCMVideoCodecType_HEVC
+        // Not best effort for Main 10: an encoder that refuses it would
+        // quietly make 8-bit Main while the viewer is told 10-bit.
+        let profile = tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : isHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel
+        let profileStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: profile)
+        if profileStatus != noErr {
+            if tenBit {
+                VTCompressionSessionInvalidate(session)
+                throw CaptureError.encoder(profileStatus)
+            }
+            NSLog("Cyclop: DeskBeam encoder ignored the profile (\(profileStatus))")
+        }
+
         // The byte cap matters when low-latency rate control was refused:
         // without it the ordinary rate controller chases `Quality` far past
         // the average — measured at over 500 Mbps on fast-changing content.
@@ -265,13 +367,11 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         // airtime stalled; the per-second byte cap sits above each (80 and
         // 52 Mbps) so the fallback rate controller is not clamped below the
         // average it is asked for. H.264 stays at 40 Mbps either way.
-        let isHEVC = codec == kCMVideoCodecType_HEVC
         let average = isHEVC ? bitrate : 40_000_000
         let byteCap = !isHEVC ? 6_000_000 : bitrate > Self.wirelessBitrate ? 10_000_000 : 6_500_000
         let properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
-            kVTCompressionPropertyKey_ProfileLevel: isHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
             kVTCompressionPropertyKey_AverageBitRate: average,
             kVTCompressionPropertyKey_DataRateLimits: [byteCap, 1] as CFArray,
             kVTCompressionPropertyKey_Quality: 0.9,
@@ -290,8 +390,12 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             let status = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
             if status != noErr, key != kVTCompressionPropertyKey_Quality { NSLog("Cyclop: DeskBeam encoder ignored \(key) (\(status))") }
         }
+        // Long-term references, so a drop under backpressure is repaired
+        // by a P frame instead of an IDR (protocol §5.2). Best effort.
+        let ltrStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_EnableLTR, value: kCFBooleanTrue)
+        if ltrStatus != noErr { log.error("Encoder has no LTR (\(ltrStatus, privacy: .public)), recovering with IDRs") }
         VTCompressionSessionPrepareToEncodeFrames(session)
-        return session
+        return (session, ltrStatus == noErr)
     }
 
     // MARK: - SCStreamOutput
@@ -325,19 +429,44 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         guard let session else { return }
         if lastPTS.isValid, pts <= lastPTS { return }
         lastPTS = pts
-        let properties: CFDictionary? = forceKey ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        var options: [CFString: Any] = [:]
+        let key = forceKey
+        var refresh = false
+        if key {
+            options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
+        } else if recover {
+            if let tokens = ltr.withLock({ $0.beginRecovery() }) {
+                options[kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = tokens.map { NSNumber(value: $0) }
+                options[kVTEncodeFrameOptionKey_ForceLTRRefresh] = true
+                refresh = true
+            } else {
+                options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
+            }
+        } else if ltrEnabled {
+            let acked = ltr.withLock { $0.takeUnreported() }
+            if !acked.isEmpty { options[kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = acked.map { NSNumber(value: $0) } }
+        }
+        let rearmKey = key || (recover && !refresh)
         forceKey = false
+        recover = false
         VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: pixelBuffer,
             presentationTimeStamp: pts,
             duration: .invalid,
-            frameProperties: properties,
+            frameProperties: options.isEmpty ? nil : options as CFDictionary,
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
             guard let self, status == noErr else { return }
-            // No buffer with no error: the rate controller skipped this frame.
-            if let sampleBuffer { self.emit(sampleBuffer) } else { self.droppedFrames += 1 }
+            // No buffer with no error: the rate controller skipped this
+            // frame. A skipped IDR or refresh is asked for again, or the
+            // viewer would wait on it until the next scheduled keyframe.
+            if let sampleBuffer {
+                self.emit(sampleBuffer, refresh: refresh)
+            } else {
+                self.droppedFrames += 1
+                if rearmKey || refresh { self.queue.async { if rearmKey { self.forceKey = true } else { self.recover = true } } }
+            }
             self.logDiagnosticsIfDue()
         }
     }
@@ -353,12 +482,13 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         keyframes = 0
     }
 
-    private func emit(_ sampleBuffer: CMSampleBuffer) {
+    private func emit(_ sampleBuffer: CMSampleBuffer, refresh: Bool) {
         guard let block = CMSampleBufferGetDataBuffer(sampleBuffer),
               let format = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
 
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
         let isKeyframe = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) != true
+        let ltrToken = (attachments?.first?[kVTSampleAttachmentKey_RequireLTRAcknowledgementToken] as? NSNumber)?.intValue
 
         // Not necessarily contiguous — copied out rather than pointed into.
         var avcc = Data(count: CMBlockBufferGetDataLength(block))
@@ -382,8 +512,9 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
                 guard let vps = set(DeskBeamHEVC.vpsType), let sps = set(DeskBeamHEVC.spsType), let pps = set(DeskBeamHEVC.ppsType) else { return }
                 // An SPS this parser cannot read still decodes: a generic
                 // Main string beats a dropped keyframe and a black viewer.
-                let codec = DeskBeamHEVC.codecString(fromSPS: sps) ?? "hvc1.1.6.L150.90"
-                onConfig?(codec, "hevc", Int(dimensions.width), Int(dimensions.height), fps)
+                let codec = DeskBeamHEVC.codecString(fromSPS: sps) ?? (codecType == "hevc10" ? "hvc1.2.4.L150.90" : "hvc1.1.6.L150.90")
+                // By the SPS, not by what was asked: profile 2 is Main 10.
+                onConfig?(codec, codec.hasPrefix("hvc1.2.") ? "hevc10" : "hevc", Int(dimensions.width), Int(dimensions.height), fps)
                 annexB = DeskBeamHEVC.prependingParameterSets(vps: vps, sps: sps, pps: pps, to: annexB)
             } else {
                 guard sets.count >= 2, let codec = DeskBeamH264.codecString(fromSPS: sets[0]) else { return }
@@ -397,9 +528,16 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             timestampUs: microseconds(since: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)),
             seq: seq
         )
+        ltr.withLock { tracker in
+            // An IDR leaves nothing earlier to reference; the refresh ends
+            // the stretch whose LTRs the server dropped.
+            if isKeyframe { tracker.reset() }
+            if isKeyframe || refresh { tracker.recoveryEmitted() }
+            if let ltrToken { tracker.record(token: ltrToken, seq: seq) }
+        }
         seq &+= 1
         if isKeyframe { keyframes += 1 }
-        onFrame?(header.encoded() + annexB, isKeyframe)
+        onFrame?(header.encoded() + annexB, isKeyframe, refresh && !isKeyframe)
     }
 
     private func microseconds(since pts: CMTime) -> UInt64 {

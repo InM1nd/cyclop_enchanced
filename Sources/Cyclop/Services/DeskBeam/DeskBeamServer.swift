@@ -3,9 +3,10 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// DeskBeam wire protocol v2.2, Mac side: one WebSocket listener for the
+/// DeskBeam wire protocol v2.3, Mac side: one WebSocket listener for the
 /// control channel (pairing, auth, stream start/stop), the video channel
-/// (HEVC or H.264 access units out, remote input in) and the optional audio
+/// (HEVC or H.264 access units and cursor shapes out, remote input and
+/// frame acks in) and the optional audio
 /// channel (PCM out; on the video channel when absent), advertised over
 /// Bonjour so the Windows tray agent finds the Mac without typing an address.
 ///
@@ -40,6 +41,8 @@ final class DeskBeamServer: @unchecked Sendable {
         /// Listed `"hevc"` in `codecs` (protocol v2.1). Older viewers send
         /// no list and get H.264.
         var supportsHEVC = false
+        /// Listed `"hevc10"`: decodes HEVC Main 10 (protocol v2.3).
+        var supportsHEVC10 = false
     }
 
     struct PairedClient: Codable, Equatable, Identifiable {
@@ -59,9 +62,11 @@ final class DeskBeamServer: @unchecked Sendable {
         case paired
         case viewerClosed
         case videoDisconnected
-        /// The viewer needs a fresh IDR: it just attached, asked for one, or
-        /// frames were dropped under backpressure.
+        /// The viewer needs a fresh IDR: it just attached or asked for one.
         case keyframeNeeded
+        /// Frames were dropped under backpressure while the viewer kept
+        /// decoding: an LTR refresh will do, an IDR if there is none.
+        case recoveryNeeded
         /// Text copied on the PC (protocol §8), already size-checked.
         case clipboardReceived(String)
     }
@@ -72,6 +77,9 @@ final class DeskBeamServer: @unchecked Sendable {
     /// the control switch. Called on the server's queue — a mouse move
     /// should not wait its turn behind the main thread. Set before `start`.
     var onInput: (([String: Any]) -> Void)?
+    /// The viewer decoded every frame up to this `seq` (protocol §5.2).
+    /// Called on the server's queue, like `onInput`. Set before `start`.
+    var onFrameAck: ((UInt32) -> Void)?
 
     let deviceName: String
     private(set) var deviceId: String
@@ -101,6 +109,9 @@ final class DeskBeamServer: @unchecked Sendable {
     private var audioEnabled = false
     private var controlEnabled = false
     private var fps = 60
+    /// The pointer's current shape (protocol §5.1): its hash, and the full
+    /// message with the bitmap for a viewer that has not had it yet.
+    private var cursor: (hash: String, full: Data, short: Data)?
 
     private final class Connection {
         enum Role { case unknown, control, video, audio }
@@ -111,9 +122,14 @@ final class DeskBeamServer: @unchecked Sendable {
         var authenticated = false
         // Video only.
         var sentConfig: Data?
+        /// Nothing but an IDR decodes: a new viewer, or one that asked.
         var waitingForKeyframe = true
-        /// A keyframe to ask for once the socket has drained.
-        var keyframeOwed = false
+        /// Deltas were dropped: an IDR or an LTR refresh decodes.
+        var waitingForRecovery = false
+        /// A recovery to ask for once the socket has drained.
+        var recoveryOwed = false
+        /// Cursor bitmaps this viewer already has, by hash.
+        var sentCursors: Set<String> = []
         var inFlight = 0
         var audioInFlight = 0
         init(_ nw: NWConnection) { self.nw = nw }
@@ -278,6 +294,10 @@ final class DeskBeamServer: @unchecked Sendable {
             case "request_keyframe":
                 connection.waitingForKeyframe = true
                 emit(.keyframeNeeded)
+            case "frame_ack":
+                guard video === connection, sessionToken != nil,
+                      let seq = (message["seq"] as? NSNumber).flatMap({ UInt32(exactly: $0.int64Value) }) else { return }
+                onFrameAck?(seq)
             case "input":
                 // Only the current viewer of a live session, and only with
                 // control switched on — this is someone else moving the mouse.
@@ -299,7 +319,8 @@ final class DeskBeamServer: @unchecked Sendable {
             name: message["clientName"] as? String ?? "",
             width: Self.int(message["screenWidth"]) ?? 0,
             height: Self.int(message["screenHeight"]) ?? 0,
-            supportsHEVC: (message["codecs"] as? [String])?.contains("hevc") == true
+            supportsHEVC: (message["codecs"] as? [String])?.contains("hevc") == true,
+            supportsHEVC10: (message["codecs"] as? [String])?.contains("hevc10") == true
         )
         let nonce = DeskBeamAuth.randomHex(bytes: 32)
         connection.nonce = nonce
@@ -417,6 +438,7 @@ final class DeskBeamServer: @unchecked Sendable {
         if let old = video, old !== connection { drop(old) }
         video = connection
         sendConfigIfNeeded(to: connection)
+        sendCursorIfNeeded(to: connection)
         emit(.keyframeNeeded)
     }
 
@@ -493,6 +515,7 @@ final class DeskBeamServer: @unchecked Sendable {
             let message: [String: Any] = ["type": "stream_options", "audio": audio, "control": control]
             if let connection = self.control { self.send(message, on: connection) }
             if let video = self.video, video.sentConfig != nil { self.send(message, on: video) }
+            if control, let video = self.video { self.sendCursorIfNeeded(to: video) }
             // Not re-sent now — only with the next keyframe, which a changed
             // config would make the viewer wait for anyway.
             self.rebuildVideoConfig()
@@ -515,6 +538,7 @@ final class DeskBeamServer: @unchecked Sendable {
             self.controlEnabled = false
             self.encoderConfig = nil
             self.videoConfig = nil
+            self.cursor = nil
             if notifyPeer, let control = self.control { self.send(["type": "stream_stop"], on: control) }
             if let video = self.video { self.drop(video) }
             if let audio = self.audio { self.drop(audio) }
@@ -527,7 +551,9 @@ final class DeskBeamServer: @unchecked Sendable {
         queue.async {
             // Can beat `beginSession`: the encoder's rate is the truth.
             self.fps = fps
-            self.encoderConfig = ["type": "video_config", "codec": codec, "codecType": codecType, "width": width, "height": height, "fps": fps]
+            var config: [String: Any] = ["type": "video_config", "codec": codec, "codecType": codecType, "width": width, "height": height, "fps": fps]
+            if codecType == "hevc10" { config["bitDepth"] = 10 }
+            self.encoderConfig = config
             self.rebuildVideoConfig()
             if let video = self.video { self.sendConfigIfNeeded(to: video) }
         }
@@ -547,24 +573,31 @@ final class DeskBeamServer: @unchecked Sendable {
     }
 
     /// One header-prefixed access unit. Nothing binary goes out before the
-    /// config, and after any dropped delta nothing but a keyframe does —
-    /// the decoder on the other side would only paint garbage from a broken
-    /// reference chain.
-    func sendFrame(_ frame: Data, isKeyframe: Bool) {
+    /// config, and after any dropped delta nothing but a keyframe — or an
+    /// LTR refresh, which references only what the viewer acknowledged —
+    /// does: the decoder on the other side would only paint garbage from a
+    /// broken reference chain.
+    func sendFrame(_ frame: Data, isKeyframe: Bool, isRecovery: Bool = false) {
         queue.async {
             guard let video = self.video, video.sentConfig != nil else { return }
-            if !isKeyframe {
+            if isKeyframe {
+                video.waitingForKeyframe = false
+                video.waitingForRecovery = false
+                video.recoveryOwed = false
+            } else if isRecovery {
                 if video.waitingForKeyframe { return }
+                video.waitingForRecovery = false
+                video.recoveryOwed = false
+            } else {
+                if video.waitingForKeyframe || video.waitingForRecovery { return }
                 if video.inFlight >= Self.maxFramesInFlight(fps: self.fps) {
-                    // Asked for once the socket drains: an IDR pushed into a
-                    // full pipe only fills it again, and asks for another.
-                    video.waitingForKeyframe = true
-                    video.keyframeOwed = true
+                    // Asked for once the socket drains: a repair pushed into
+                    // a full pipe only fills it again, and asks for another.
+                    video.waitingForRecovery = true
+                    video.recoveryOwed = true
                     return
                 }
             }
-            video.waitingForKeyframe = false
-            video.keyframeOwed = false
             video.inFlight += 1
             let context = NWConnection.ContentContext(
                 identifier: "frame",
@@ -573,9 +606,9 @@ final class DeskBeamServer: @unchecked Sendable {
             video.nw.send(content: frame, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self, weak video] _ in
                 guard let self, let video else { return }
                 video.inFlight -= 1
-                if video.inFlight == 0, video.keyframeOwed {
-                    video.keyframeOwed = false
-                    self.emit(.keyframeNeeded)
+                if video.inFlight == 0, video.recoveryOwed {
+                    video.recoveryOwed = false
+                    self.emit(.recoveryNeeded)
                 }
             })
         }
@@ -599,6 +632,35 @@ final class DeskBeamServer: @unchecked Sendable {
             target.nw.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed { [weak target] _ in
                 target?.audioInFlight -= 1
             })
+        }
+    }
+
+    /// The pointer changed shape (protocol §5.1). The bitmap goes to each
+    /// viewer once; after that, only the hash. Only while control is on —
+    /// that is when the PC draws its own pointer.
+    func setCursor(hash: String, width: Int, height: Int, hotX: Int, hotY: Int, rgba: Data) {
+        queue.async {
+            guard self.cursor?.hash != hash else { return }
+            let short: [String: Any] = ["type": "cursor", "visible": true, "hash": hash]
+            var full = short
+            full["width"] = width
+            full["height"] = height
+            full["hotX"] = hotX
+            full["hotY"] = hotY
+            full["rgba"] = rgba.base64EncodedString()
+            guard let fullData = try? JSONSerialization.data(withJSONObject: full),
+                  let shortData = try? JSONSerialization.data(withJSONObject: short) else { return }
+            self.cursor = (hash, fullData, shortData)
+            if let video = self.video { self.sendCursorIfNeeded(to: video) }
+        }
+    }
+
+    private func sendCursorIfNeeded(to video: Connection) {
+        guard controlEnabled, sessionToken != nil, let cursor else { return }
+        if video.sentCursors.insert(cursor.hash).inserted {
+            send(cursor.full, on: video)
+        } else {
+            send(cursor.short, on: video)
         }
     }
 

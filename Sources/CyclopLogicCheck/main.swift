@@ -382,6 +382,55 @@ enum CyclopLogicCheck {
         expect(DeskBeamInputMap.point(x: -4, y: 9, in: screen) == CGPoint(x: 1512, y: 1439), "input point is clamped")
         expect(DeskBeamInputMap.point(x: .nan, y: .infinity, in: screen) == CGPoint(x: 2792, y: 720), "non-finite input lands in the middle")
 
+        // DeskBeam — protocol v2.3: cursor shape and LTR acks
+        var fnv = DeskBeamCursorBitmap.fnv1aOffset
+        expect(DeskBeamCursorBitmap.hex64(fnv) == "cbf29ce484222325", "FNV-1a 64 of nothing")
+        fnv = DeskBeamCursorBitmap.fnv1a(fnv, UInt8(ascii: "a"))
+        expect(DeskBeamCursorBitmap.hex64(fnv) == "af63dc4c8601ec8c", "FNV-1a 64 of \"a\"")
+        expect(DeskBeamCursorBitmap.hex64(0xAB) == "00000000000000ab", "hash keeps leading zeros")
+        let cursorHash = DeskBeamCursorBitmap.hash(width: 2, height: 1, hotX: 0, hotY: 0, rgba: [1, 2, 3, 4, 5, 6, 7, 8])
+        expect(cursorHash.count == 16 && cursorHash.allSatisfy(\.isHexDigit) && cursorHash == cursorHash.lowercased(), "cursor hash is 16 lowercase hex")
+        expect(cursorHash != DeskBeamCursorBitmap.hash(width: 2, height: 1, hotX: 1, hotY: 0, rgba: [1, 2, 3, 4, 5, 6, 7, 8]), "hotspot changes the hash")
+        expect(cursorHash != DeskBeamCursorBitmap.hash(width: 1, height: 2, hotX: 0, hotY: 0, rgba: [1, 2, 3, 4, 5, 6, 7, 8]), "shape changes the hash")
+        var pixels: [UInt8] = [128, 64, 0, 128, 10, 20, 30, 0, 255, 255, 255, 255, 50, 0, 0, 100]
+        DeskBeamCursorBitmap.unpremultiply(&pixels)
+        expect(pixels == [255, 128, 0, 128, 0, 0, 0, 0, 255, 255, 255, 255, 128, 0, 0, 100], "premultiplied to straight RGBA")
+        let arrow = DeskBeamCursorBitmap.layout(width: 17, height: 23, hotX: 4, hotY: 4)
+        expect(arrow.map { [$0.width, $0.height, $0.hotX, $0.hotY] } == [34, 46, 8, 8], "small cursor drawn at 2x")
+        let big = DeskBeamCursorBitmap.layout(width: 128, height: 64, hotX: 200, hotY: -3)
+        expect(big.map { [$0.width, $0.height, $0.hotX, $0.hotY] } == [64, 32, 63, 0], "large cursor capped at 64, hotspot clamped")
+        expect(DeskBeamCursorBitmap.layout(width: 0, height: 10, hotX: 0, hotY: 0) == nil, "empty cursor has no bitmap")
+
+        var ltr = DeskBeamLTRTracker()
+        ltr.record(token: 1, seq: 10)
+        ltr.record(token: 2, seq: 20)
+        expect(ltr.beginRecovery() == nil, "no ack yet: recovery needs an IDR")
+        ltr.reset()
+        ltr.record(token: 1, seq: 10)
+        ltr.record(token: 2, seq: 20)
+        ltr.acknowledge(seq: 15)
+        expect(ltr.acknowledged == [1] && ltr.pending.map(\.token) == [2] && ltr.lastAcknowledgedSeq == 15, "ack covers only LTRs at or before its seq")
+        expect(ltr.takeUnreported() == [1] && ltr.takeUnreported().isEmpty, "acked tokens reported to the encoder once")
+        ltr.acknowledge(seq: 12)
+        expect(ltr.lastAcknowledgedSeq == 15, "older ack ignored")
+        expect(ltr.beginRecovery() == [1] && ltr.pending.isEmpty, "recovery refreshes from the acked LTR, forgets unacked ones")
+        ltr.record(token: 3, seq: 30)
+        ltr.acknowledge(seq: 40)
+        expect(ltr.acknowledged == [1], "LTRs coming out before the refresh may have been dropped: not counted")
+        ltr.recoveryEmitted()
+        ltr.record(token: 4, seq: 50)
+        ltr.acknowledge(seq: 50)
+        expect(ltr.acknowledged == [1, 4], "after the refresh LTRs count again")
+        ltr.reset()
+        expect(ltr.acknowledged.isEmpty && ltr.lastAcknowledgedSeq == nil, "IDR forgets every LTR")
+        for i in 0..<20 { ltr.record(token: i, seq: UInt32(i)) }
+        ltr.acknowledge(seq: 12)
+        expect(ltr.acknowledged == [12] && ltr.pending.map(\.token) == Array(13..<20), "an ack takes the newest LTR it covers")
+        for i in 0..<300 { ltr.record(token: 100 + i, seq: UInt32(100 + i)) }
+        expect(ltr.pending.count == DeskBeamLTRTracker.maxPending && ltr.pending.last?.token == 399, "pending LTRs stay bounded")
+        for i in 0..<20 { ltr.acknowledge(seq: UInt32(150 + i)) }
+        expect(ltr.acknowledged.count == DeskBeamLTRTracker.maxTokens && ltr.acknowledged.last == 169, "acknowledged LTRs stay bounded")
+
         if failed > 0 {
             FileHandle.standardError.write(Data("\(failed) checks failed\n".utf8))
             exit(1)
