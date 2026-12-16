@@ -1,3 +1,5 @@
+import Carbon.HIToolbox
+import CoreGraphics
 import CyclopLogic
 import Foundation
 
@@ -297,6 +299,63 @@ enum CyclopLogicCheck {
         let secret = DeskBeamAuth.randomHex(bytes: 32)
         expect(secret.count == 64 && secret == secret.lowercased() && secret.allSatisfy(\.isHexDigit), "shared secret is 64 lowercase hex")
         expect(DeskBeamAuth.randomHex(bytes: 6).count == 12, "device id is 12 hex")
+
+        // DeskBeam — wire protocol v2: audio and remote input
+        let audio = DeskBeamAudioHeader(timestampUs: 0x0102_0304_0506_0708)
+        let audioPacked = audio.encoded()
+        expect([UInt8](audioPacked) == [0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xBB, 0x80, 0x02, 0x01], "audio header is 0x80, BE time, BE 48000, 2 ch, Int16LE")
+        expect(DeskBeamAudioHeader(data: audioPacked + Data([1, 2])) == audio, "audio header round-trips")
+        expect(DeskBeamAudioHeader(data: DeskBeamFrameHeader(flags: 1, timestampUs: 0, seq: 0).encoded()) == nil, "audio header rejects a video frame")
+        expect(DeskBeamAudioHeader(data: audioPacked.prefix(12)) == nil, "audio header rejects short data")
+        expect(audioPacked[0] & 0x80 != 0 && DeskBeamFrameHeader(flags: 1, timestampUs: 0, seq: 0).encoded()[0] & 0x80 == 0, "top bit tells audio from video")
+
+        func int16s(_ data: Data) -> [Int16] {
+            stride(from: 0, to: data.count, by: 2).map { Int16(bitPattern: UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8) }
+        }
+        let left: [Float] = [0, 1, -1, 0.5, 2, -3, .nan]
+        let right: [Float] = [0.25, -0.25, 0, -0.5, 0, 0, 0]
+        let planar = left.withUnsafeBufferPointer { l in
+            right.withUnsafeBufferPointer { r in
+                DeskBeamPCM.int16Interleaved([(l.baseAddress!, 1), (r.baseAddress!, 1)], frames: left.count)
+            }
+        }
+        expect(int16s(planar) == [0, 8192, 32767, -8192, -32767, 0, 16384, -16384, 32767, 0, -32767, 0, 0, 0], "planar float to interleaved Int16, clipped, NaN silent")
+        expect([UInt8](planar.prefix(4)) == [0x00, 0x00, 0x00, 0x20], "PCM is little-endian")
+        let interleaved: [Float] = [0.5, -0.5, 1, -1]
+        let fromInterleaved = interleaved.withUnsafeBufferPointer { b in
+            DeskBeamPCM.int16Interleaved([(b.baseAddress!, 2), (b.baseAddress! + 1, 2)], frames: 2)
+        }
+        expect(int16s(fromInterleaved) == [16384, -16384, 32767, -32767], "interleaved float to Int16")
+        let mono: [Float] = [0.5, -1]
+        let fromMono = mono.withUnsafeBufferPointer { DeskBeamPCM.int16Interleaved([($0.baseAddress!, 1)], frames: 2) }
+        expect(int16s(fromMono) == [16384, 16384, -32767, -32767], "mono is copied to both channels")
+        expect(DeskBeamPCM.int16Interleaved([], frames: 10).isEmpty, "no channels, no PCM")
+
+        let keys: [(String, Int)] = [
+            ("KeyA", kVK_ANSI_A), ("KeyQ", kVK_ANSI_Q), ("KeyZ", kVK_ANSI_Z), ("Digit0", kVK_ANSI_0), ("Digit5", kVK_ANSI_5),
+            ("Enter", kVK_Return), ("Backspace", kVK_Delete), ("Delete", kVK_ForwardDelete), ("Tab", kVK_Tab),
+            ("Space", kVK_Space), ("Escape", kVK_Escape), ("ArrowLeft", kVK_LeftArrow), ("ArrowUp", kVK_UpArrow),
+            ("PageDown", kVK_PageDown), ("Backquote", kVK_ANSI_Grave), ("BracketRight", kVK_ANSI_RightBracket),
+            ("F1", kVK_F1), ("F12", kVK_F12), ("MetaLeft", kVK_Command), ("MetaRight", kVK_RightCommand),
+            ("AltLeft", kVK_Option), ("ControlRight", kVK_RightControl), ("ShiftLeft", kVK_Shift), ("CapsLock", kVK_CapsLock),
+            ("Numpad7", kVK_ANSI_Keypad7),
+        ]
+        for (code, key) in keys {
+            expect(DeskBeamInputMap.keyCode(forDOMCode: code) == CGKeyCode(key), "DOM \(code) maps to its Mac key")
+        }
+        expect(DeskBeamInputMap.keyCode(forDOMCode: "KeyA") == 0x00 && DeskBeamInputMap.keyCode(forDOMCode: "Backspace") == 0x33 && DeskBeamInputMap.keyCode(forDOMCode: "Delete") == 0x75, "raw values for A, delete, forward delete")
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map { DeskBeamInputMap.keyCode(forDOMCode: "Key\($0)") }
+        let digits = (0...9).map { DeskBeamInputMap.keyCode(forDOMCode: "Digit\($0)") }
+        let fkeys = (1...12).map { DeskBeamInputMap.keyCode(forDOMCode: "F\($0)") }
+        expect(Set(letters.compactMap { $0 }).count == 26 && Set(digits.compactMap { $0 }).count == 10 && Set(fkeys.compactMap { $0 }).count == 12, "every letter, digit and F-key maps to its own key")
+        expect(DeskBeamInputMap.keyCode(forDOMCode: "KeyAA") == nil && DeskBeamInputMap.keyCode(forDOMCode: "keya") == nil, "unknown codes map to nothing")
+
+        let screen = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        expect(DeskBeamInputMap.point(x: 0.5, y: 0.5, in: screen) == CGPoint(x: 2792, y: 720), "input point in the middle of a display")
+        expect(DeskBeamInputMap.point(x: 0, y: 0, in: screen) == CGPoint(x: 1512, y: 0), "input point at the origin")
+        expect(DeskBeamInputMap.point(x: 1, y: 1, in: screen) == CGPoint(x: 4071, y: 1439), "input point stays on the display at the far edge")
+        expect(DeskBeamInputMap.point(x: -4, y: 9, in: screen) == CGPoint(x: 1512, y: 1439), "input point is clamped")
+        expect(DeskBeamInputMap.point(x: .nan, y: .infinity, in: screen) == CGPoint(x: 2792, y: 720), "non-finite input lands in the middle")
 
         if failed > 0 {
             FileHandle.standardError.write(Data("\(failed) checks failed\n".utf8))

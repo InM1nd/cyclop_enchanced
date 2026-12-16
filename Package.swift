@@ -15,9 +15,15 @@ let package = Package(
             path: "Sources/CyclopLogic",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // Objective-C, because CGVirtualDisplay is private API reached by
+        // name at runtime — see DeskBeamVirtualDisplay.m.
+        .target(
+            name: "DeskBeamVirtualDisplay",
+            path: "Sources/DeskBeamVirtualDisplay"
+        ),
         .executableTarget(
             name: "Cyclop",
-            dependencies: ["CyclopLogic"],
+            dependencies: ["CyclopLogic", "DeskBeamVirtualDisplay"],
             path: "Sources/Cyclop",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

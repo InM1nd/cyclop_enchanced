@@ -366,7 +366,7 @@ final class NotchViewModel: ObservableObject {
         case .teleprompter: geometry.tallExpandedSize
         case .credits:
             geometry.creditsExpandedSize(forRows: UsageGrid.rows(for: usageProviders.enabled.count))
-        case .memory, .deskBeam: geometry.toolsExpandedSize
+        case .memory: geometry.toolsExpandedSize
         default: geometry.expandedSize
         }
     }

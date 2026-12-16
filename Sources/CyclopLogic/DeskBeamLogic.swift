@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// The parts of DeskBeam (Mac → Windows screen sharing, wire protocol v1) that
+/// The parts of DeskBeam (Mac → Windows screen sharing, wire protocol v2) that
 /// can be checked without a screen, a socket or an encoder.
 
 public enum DeskBeamGeometry {
@@ -60,6 +60,75 @@ public struct DeskBeamFrameHeader: Equatable {
         flags = bytes[0]
         timestampUs = bytes[1...8].reduce(0) { $0 << 8 | UInt64($1) }
         seq = bytes[9...12].reduce(0) { $0 << 8 | UInt32($1) }
+    }
+}
+
+/// The 13 bytes in front of every binary audio message. The top bit of the
+/// first byte is what tells it from a video frame.
+public struct DeskBeamAudioHeader: Equatable {
+    public static let size = 13
+    public static let marker: UInt8 = 0x80
+    /// Signed 16-bit little-endian, interleaved.
+    public static let formatInt16LE: UInt8 = 1
+
+    public var timestampUs: UInt64
+    public var sampleRate: UInt16
+    public var channels: UInt8
+    public var format: UInt8
+
+    public init(timestampUs: UInt64, sampleRate: UInt16 = 48000, channels: UInt8 = 2, format: UInt8 = Self.formatInt16LE) {
+        self.timestampUs = timestampUs
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.format = format
+    }
+
+    /// Big-endian: marker, timestamp, rate, channels, format.
+    public func encoded() -> Data {
+        var data = Data(capacity: Self.size)
+        data.append(Self.marker)
+        withUnsafeBytes(of: timestampUs.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: sampleRate.bigEndian) { data.append(contentsOf: $0) }
+        data.append(channels)
+        data.append(format)
+        return data
+    }
+
+    public init?(data: Data) {
+        guard data.count >= Self.size else { return nil }
+        let bytes = [UInt8](data.prefix(Self.size))
+        guard bytes[0] == Self.marker else { return nil }
+        timestampUs = bytes[1...8].reduce(0) { $0 << 8 | UInt64($1) }
+        sampleRate = UInt16(bytes[9]) << 8 | UInt16(bytes[10])
+        channels = bytes[11]
+        format = bytes[12]
+    }
+}
+
+public enum DeskBeamPCM {
+    /// One source channel: where its first sample is, and how many floats
+    /// apart its samples are — 1 for planar audio, the channel count for
+    /// interleaved.
+    public typealias Channel = (samples: UnsafePointer<Float>, stride: Int)
+
+    /// Float32 in [-1, 1] to interleaved Int16LE with `outputChannels`
+    /// channels. Out-of-range samples clip; a mono source is copied to
+    /// every output channel; NaN is silence.
+    public static func int16Interleaved(_ channels: [Channel], frames: Int, outputChannels: Int = 2) -> Data {
+        guard !channels.isEmpty, frames > 0, outputChannels > 0 else { return Data() }
+        var out = Data(count: frames * outputChannels * 2)
+        out.withUnsafeMutableBytes { raw in
+            let dest = raw.bindMemory(to: Int16.self)
+            for c in 0..<outputChannels {
+                let source = channels[min(c, channels.count - 1)]
+                for f in 0..<frames {
+                    let sample = source.samples[f * source.stride]
+                    let clipped = sample.isNaN ? 0 : min(max(sample, -1), 1)
+                    dest[f * outputChannels + c] = Int16((clipped * 32767).rounded()).littleEndian
+                }
+            }
+        }
+        return out
     }
 }
 

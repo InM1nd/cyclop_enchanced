@@ -3,14 +3,14 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// DeskBeam wire protocol v1, Mac side: one WebSocket listener for both the
+/// DeskBeam wire protocol v2, Mac side: one WebSocket listener for both the
 /// control channel (pairing, auth, stream start/stop) and the video channel
-/// (H.264 access units), advertised over Bonjour so the Windows tray agent
-/// finds the Mac without typing an address.
+/// (H.264 access units and PCM audio out, remote input in), advertised over
+/// Bonjour so the Windows tray agent finds the Mac without typing an address.
 ///
 /// Every connection is opened by Windows, so the Windows firewall never asks.
 /// All state lives on one serial queue; events reach the owner on the main
-/// thread.
+/// thread — except remote input, which is handed over right on the queue.
 final class DeskBeamServer: @unchecked Sendable {
     static let serviceType = "_deskbeam._tcp"
     static let preferredPort: UInt16 = 57820
@@ -18,7 +18,14 @@ final class DeskBeamServer: @unchecked Sendable {
     /// Wrong codes before the current one is thrown away. Six digits for five
     /// minutes is otherwise a short loop away from guessed on a LAN.
     static let maxPairingAttempts = 5
-    static let maxFramesInFlight = 2
+    /// A keyframe at 40 Mbps is several frames' worth of bytes: with only
+    /// two in flight, one IDR made every next delta "late" and asked for
+    /// another IDR — a keyframe storm.
+    static let maxFramesInFlight = 6
+
+    enum Mode: String {
+        case mirror, extend
+    }
 
     struct Client: Equatable {
         var id: String
@@ -43,6 +50,7 @@ final class DeskBeamServer: @unchecked Sendable {
         /// A pairing code was spent.
         case paired
         case viewerClosed
+        case videoDisconnected
         /// The viewer needs a fresh IDR: it just attached, asked for one, or
         /// frames were dropped under backpressure.
         case keyframeNeeded
@@ -50,6 +58,10 @@ final class DeskBeamServer: @unchecked Sendable {
 
     /// Called on the main thread.
     var onEvent: ((Event) -> Void)?
+    /// One remote `input` message, already checked against the session and
+    /// the control switch. Called on the server's queue — a mouse move
+    /// should not wait its turn behind the main thread. Set before `start`.
+    var onInput: (([String: Any]) -> Void)?
 
     let deviceName: String
     private(set) var deviceId: String
@@ -70,6 +82,11 @@ final class DeskBeamServer: @unchecked Sendable {
     /// whenever it arrives — the first keyframe can beat `beginSession` —
     /// until the session ends.
     private var videoConfig: Data?
+    /// The encoder's half of `video_config`, kept so the options can be
+    /// folded in fresh each time.
+    private var encoderConfig: [String: Any]?
+    private var audioEnabled = false
+    private var controlEnabled = false
 
     private final class Connection {
         enum Role { case unknown, control, video }
@@ -107,6 +124,8 @@ final class DeskBeamServer: @unchecked Sendable {
         queue.sync {
             if let control { send(["type": "stream_stop"], on: control) }
             sessionToken = nil
+            controlEnabled = false
+            audioEnabled = false
             listener?.cancel()
             listener = nil
             for connection in connections.values { connection.nw.cancel() }
@@ -117,11 +136,15 @@ final class DeskBeamServer: @unchecked Sendable {
     }
 
     private func listen(on port: UInt16?) {
-        let parameters = NWParameters.tcp
+        // Nagle off: it held small frames back for up to 200 ms waiting
+        // for an ACK, which read as stutter on the PC.
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.allowLocalEndpointReuse = true
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
-        ws.maximumMessageSize = 1 << 20
+        ws.maximumMessageSize = 4 << 20
         parameters.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
 
         let listener: NWListener
@@ -185,7 +208,10 @@ final class DeskBeamServer: @unchecked Sendable {
             control = nil
             emit(.controlDisconnected)
         }
-        if video === connection { video = nil }
+        if video === connection {
+            video = nil
+            emit(.videoDisconnected)
+        }
     }
 
     private func receive(on connection: Connection) {
@@ -222,9 +248,17 @@ final class DeskBeamServer: @unchecked Sendable {
         case .control:
             handleControl(type, message, on: connection)
         case .video:
-            if type == "request_keyframe" {
+            switch type {
+            case "request_keyframe":
                 connection.waitingForKeyframe = true
                 emit(.keyframeNeeded)
+            case "input":
+                // Only the current viewer of a live session, and only with
+                // control switched on — this is someone else moving the mouse.
+                guard controlEnabled, sessionToken != nil, video === connection else { return }
+                onInput?(message)
+            default:
+                break
             }
         }
     }
@@ -381,26 +415,49 @@ final class DeskBeamServer: @unchecked Sendable {
 
     // MARK: - Streaming
 
-    func beginSession(token: String, width: Int, height: Int) {
+    func beginSession(token: String, width: Int, height: Int, mode: Mode, audio: Bool, control: Bool) {
         queue.async {
             self.sessionToken = token
-            guard let control = self.control else { return }
+            self.audioEnabled = audio
+            self.controlEnabled = control
+            self.rebuildVideoConfig()
+            guard let connection = self.control else { return }
             self.send([
                 "type": "stream_start",
                 "sessionToken": token,
                 "wsPort": Int(self.listener?.port?.rawValue ?? Self.preferredPort),
-                "mode": "mirror",
+                "mode": mode.rawValue,
                 "codec": "h264",
                 "fps": 60,
                 "width": width,
                 "height": height,
-            ], on: control)
+                "audio": audio,
+                "control": control,
+            ], on: connection)
+        }
+    }
+
+    /// Audio or control switched mid-stream: no restart, both sockets hear it.
+    func sendStreamOptions(audio: Bool, control: Bool) {
+        queue.async {
+            self.audioEnabled = audio
+            self.controlEnabled = control
+            guard self.sessionToken != nil else { return }
+            let message: [String: Any] = ["type": "stream_options", "audio": audio, "control": control]
+            if let connection = self.control { self.send(message, on: connection) }
+            if let video = self.video, video.sentConfig != nil { self.send(message, on: video) }
+            // Not re-sent now — only with the next keyframe, which a changed
+            // config would make the viewer wait for anyway.
+            self.rebuildVideoConfig()
         }
     }
 
     func endSession(notifyPeer: Bool) {
         queue.async {
             self.sessionToken = nil
+            self.audioEnabled = false
+            self.controlEnabled = false
+            self.encoderConfig = nil
             self.videoConfig = nil
             if notifyPeer, let control = self.control { self.send(["type": "stream_stop"], on: control) }
             if let video = self.video { self.drop(video) }
@@ -411,10 +468,17 @@ final class DeskBeamServer: @unchecked Sendable {
     /// only when it changed.
     func setVideoConfig(codec: String, width: Int, height: Int) {
         queue.async {
-            let config: [String: Any] = ["type": "video_config", "codec": codec, "width": width, "height": height, "fps": 60]
-            self.videoConfig = try? JSONSerialization.data(withJSONObject: config, options: .sortedKeys)
+            self.encoderConfig = ["type": "video_config", "codec": codec, "width": width, "height": height, "fps": 60]
+            self.rebuildVideoConfig()
             if let video = self.video { self.sendConfigIfNeeded(to: video) }
         }
+    }
+
+    private func rebuildVideoConfig() {
+        guard var config = encoderConfig else { return }
+        config["audio"] = audioEnabled
+        config["control"] = controlEnabled
+        videoConfig = try? JSONSerialization.data(withJSONObject: config, options: .sortedKeys)
     }
 
     private func sendConfigIfNeeded(to video: Connection) {
@@ -455,6 +519,21 @@ final class DeskBeamServer: @unchecked Sendable {
                     self.emit(.keyframeNeeded)
                 }
             })
+        }
+    }
+
+    /// One audio packet. Dropped, not queued, when the socket is backed up
+    /// or no picture has gone out yet: late sound is worse than a gap, and
+    /// audio must never be what holds video back. Not counted in flight.
+    func sendAudio(_ packet: Data) {
+        queue.async {
+            guard self.audioEnabled, let video = self.video, video.sentConfig != nil,
+                  video.inFlight < Self.maxFramesInFlight else { return }
+            let context = NWConnection.ContentContext(
+                identifier: "audio",
+                metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]
+            )
+            video.nw.send(content: packet, contentContext: context, isComplete: true, completion: .idempotent)
         }
     }
 
