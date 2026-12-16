@@ -23,6 +23,9 @@ struct DeskBeamPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 2)
+        // TCC sends no notification: a permission granted in System
+        // Settings is seen the next time the pane shows.
+        .onAppear { beam.refresh() }
     }
 
     // MARK: - Row 1: status
@@ -125,6 +128,14 @@ struct DeskBeamPane: View {
                 isOn: $beam.audioEnabled,
                 help: localized("Share system audio with the PC")
             )
+            if beam.audioEnabled {
+                toggle(
+                    nil,
+                    icon: beam.autoMuteMac ? "laptopcomputer.slash" : "laptopcomputer",
+                    isOn: $beam.autoMuteMac,
+                    help: localized("Mute this Mac's speakers while its sound plays on the PC")
+                )
+            }
             toggle(
                 localized("Control"),
                 icon: "cursorarrow.motionlines",
@@ -156,12 +167,13 @@ struct DeskBeamPane: View {
         .help(help)
     }
 
-    private func toggle(_ title: String, icon: String, isOn: Binding<Bool>, help: String) -> some View {
+    /// No title: icon only, for a switch the tooltip explains.
+    private func toggle(_ title: String?, icon: String, isOn: Binding<Bool>, help: String) -> some View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
             Label {
-                Text(verbatim: title)
+                if let title { Text(verbatim: title) }
             } icon: {
                 Image(systemName: icon).font(.system(size: 9, weight: .semibold))
             }
@@ -201,7 +213,7 @@ struct DeskBeamPane: View {
                 smallButton(localized("Allow…")) { beam.requestScreenPermission() }
             }
         } else if beam.controlEnabled, !beam.hasAccessibilityPermission {
-            notice(localized("Accessibility permission is needed for remote control."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
+            notice(localized("macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
                 smallButton(localized("Allow…")) { beam.requestAccessibilityPermission() }
             }
         } else if let code = beam.pairingCode, let expiresAt = beam.pairingExpiresAt {

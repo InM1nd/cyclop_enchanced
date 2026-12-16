@@ -344,7 +344,8 @@
 "Add a second display the size of the PC's monitor" = "Добавить второй дисплей размером с монитор ПК";
 "Share system audio with the PC" = "Передавать звук Mac на ПК";
 "Let the PC control this Mac's mouse and keyboard" = "Разрешить ПК управлять мышью и клавиатурой этого Mac";
-"Accessibility permission is needed for remote control." = "Для управления с ПК нужно разрешение «Универсальный доступ».";
+"macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop." = "macOS блокирует управление. В «Универсальном доступе» выключите и включите Cyclop или перезапустите его.";
+"Mute this Mac's speakers while its sound plays on the PC" = "Выключать звук на Mac, пока он играет на ПК";
 "This Mac could not add a second display. Use Mirror instead." = "Этот Mac не смог добавить второй дисплей. Используйте «Повтор».";
 "Forget %@" = "Забыть %@";
 "%ld paired" = "Связано ПК: %ld";

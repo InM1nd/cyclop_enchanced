@@ -176,6 +176,57 @@ public enum DeskBeamH264 {
     }
 }
 
+public enum DeskBeamHEVC {
+    /// HEVC NAL unit types: `(firstByte >> 1) & 0x3F`.
+    public static let vpsType: UInt8 = 32, spsType: UInt8 = 33, ppsType: UInt8 = 34
+
+    public static func nalType(_ nal: Data) -> UInt8? {
+        nal.first.map { ($0 >> 1) & 0x3F }
+    }
+
+    /// VPS, SPS and PPS in front of an access unit, so an IDR decodes on its own.
+    public static func prependingParameterSets(vps: Data, sps: Data, pps: Data, to annexB: Data) -> Data {
+        var out = Data(capacity: vps.count + sps.count + pps.count + annexB.count + 12)
+        for set in [vps, sps, pps] {
+            out.append(contentsOf: DeskBeamH264.startCode)
+            out.append(set)
+        }
+        out.append(annexB)
+        return out
+    }
+
+    /// `hvc1.P.C.TL.B…` (ISO/IEC 14496-15, E.3) from the SPS's
+    /// profile_tier_level: profile space and idc, the compatibility flags
+    /// bit-reversed in hex, tier and level, then the constraint bytes with
+    /// trailing zero bytes dropped. Emulation-prevention bytes are stripped
+    /// first — Main's `60 00 00 00` flags always carry one.
+    public static func codecString(fromSPS sps: Data) -> String? {
+        // Two-byte NAL header, then the RBSP.
+        var rbsp: [UInt8] = []
+        var zeros = 0
+        for byte in sps.dropFirst(2) {
+            if zeros >= 2, byte == 3 { zeros = 0; continue }
+            zeros = byte == 0 ? zeros + 1 : 0
+            rbsp.append(byte)
+            if rbsp.count == 13 { break }
+        }
+        // [0] vps id / sub layers, [1] space-tier-profile, [2..5] compat,
+        // [6..11] constraints, [12] level.
+        guard rbsp.count == 13 else { return nil }
+        let space = ["", "A", "B", "C"][Int(rbsp[1] >> 6)]
+        let tier = rbsp[1] & 0x20 != 0 ? "H" : "L"
+        let profile = rbsp[1] & 0x1F
+        let compat = rbsp[2...5].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        var reversed: UInt32 = 0
+        for bit in 0..<32 where compat & (1 << bit) != 0 { reversed |= 1 << (31 - bit) }
+        var constraints = Array(rbsp[6...11])
+        while constraints.last == 0 { constraints.removeLast() }
+        let parts = ["hvc1", "\(space)\(profile)", String(reversed, radix: 16, uppercase: true), "\(tier)\(rbsp[12])"]
+            + constraints.map { String(format: "%02X", $0) }
+        return parts.joined(separator: ".")
+    }
+}
+
 public enum DeskBeamAuth {
     /// HMAC-SHA256(key: UTF-8 secret, message: UTF-8 nonce) as lowercase hex.
     public static func hmacHex(secret: String, message: String) -> String {

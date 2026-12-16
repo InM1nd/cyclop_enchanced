@@ -10,11 +10,13 @@ import Foundation
 /// there for `setDisplay` and `reset`, which come from the main thread, and
 /// is otherwise uncontended.
 /// Posting needs Accessibility permission; without it macOS drops the events
-/// quietly, which is the right failure.
+/// quietly, which is the right failure — the store warns about it.
 final class DeskBeamInput: @unchecked Sendable {
     private let lock = NSLock()
     private var displayID: CGDirectDisplayID?
-    private let source = CGEventSource(stateID: .hidSystemState)
+    /// Fresh per event, never one made at launch: a source created before
+    /// Accessibility was granted kept events from landing after it was.
+    private var source: CGEventSource? { CGEventSource(stateID: .hidSystemState) }
     /// Buttons held right now, bit per `CGMouseButton`: moves become drags.
     private var pressed: UInt32 = 0
     /// Modifiers from the last key event, carried onto clicks: Cmd-click.
@@ -24,10 +26,15 @@ final class DeskBeamInput: @unchecked Sendable {
     private var clickCount: Int64 = 1
     /// Read once, on the main thread, where AppKit wants it read.
     private let doubleClickInterval = NSEvent.doubleClickInterval
+    /// One log line per share: did input arrive, and could it be posted?
+    private var loggedFirstInput = false
 
     /// The display the viewer is looking at; nil when not streaming.
     func setDisplay(_ id: CGDirectDisplayID?) {
-        lock.withLock { displayID = id }
+        lock.withLock {
+            displayID = id
+            loggedFirstInput = false
+        }
     }
 
     /// Lets go of anything still held, so a dropped viewer never leaves a
@@ -45,6 +52,10 @@ final class DeskBeamInput: @unchecked Sendable {
     func handle(_ message: [String: Any]) {
         lock.withLock {
             guard let displayID, let kind = message["kind"] as? String else { return }
+            if !loggedFirstInput {
+                loggedFirstInput = true
+                NSLog("Cyclop: DeskBeam remote input arrived (\(kind)); accessibility=\(AXIsProcessTrusted()) postEvent=\(CGPreflightPostEventAccess())")
+            }
             switch kind {
             case "mouse_move", "mouse_down", "mouse_up", "wheel":
                 let point = DeskBeamInputMap.point(

@@ -3,9 +3,9 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// DeskBeam wire protocol v2, Mac side: one WebSocket listener for both the
+/// DeskBeam wire protocol v2.1, Mac side: one WebSocket listener for both the
 /// control channel (pairing, auth, stream start/stop) and the video channel
-/// (H.264 access units and PCM audio out, remote input in), advertised over
+/// (HEVC or H.264 access units and PCM audio out, remote input in), advertised over
 /// Bonjour so the Windows tray agent finds the Mac without typing an address.
 ///
 /// Every connection is opened by Windows, so the Windows firewall never asks.
@@ -32,6 +32,9 @@ final class DeskBeamServer: @unchecked Sendable {
         var name: String
         var width: Int
         var height: Int
+        /// Listed `"hevc"` in `codecs` (protocol v2.1). Older viewers send
+        /// no list and get H.264.
+        var supportsHEVC = false
     }
 
     struct PairedClient: Codable, Equatable, Identifiable {
@@ -269,7 +272,8 @@ final class DeskBeamServer: @unchecked Sendable {
             id: message["clientId"] as? String ?? "",
             name: message["clientName"] as? String ?? "",
             width: Self.int(message["screenWidth"]) ?? 0,
-            height: Self.int(message["screenHeight"]) ?? 0
+            height: Self.int(message["screenHeight"]) ?? 0,
+            supportsHEVC: (message["codecs"] as? [String])?.contains("hevc") == true
         )
         let nonce = DeskBeamAuth.randomHex(bytes: 32)
         connection.nonce = nonce
@@ -415,7 +419,9 @@ final class DeskBeamServer: @unchecked Sendable {
 
     // MARK: - Streaming
 
-    func beginSession(token: String, width: Int, height: Int, mode: Mode, audio: Bool, control: Bool) {
+    /// `audio` and `control` land on this queue before `stream_start` goes
+    /// out, so input that follows it is never refused for a stale switch.
+    func beginSession(token: String, width: Int, height: Int, mode: Mode, codec: String, audio: Bool, control: Bool) {
         queue.async {
             self.sessionToken = token
             self.audioEnabled = audio
@@ -427,7 +433,7 @@ final class DeskBeamServer: @unchecked Sendable {
                 "sessionToken": token,
                 "wsPort": Int(self.listener?.port?.rawValue ?? Self.preferredPort),
                 "mode": mode.rawValue,
-                "codec": "h264",
+                "codec": codec,
                 "fps": 60,
                 "width": width,
                 "height": height,
@@ -466,9 +472,9 @@ final class DeskBeamServer: @unchecked Sendable {
 
     /// From the encoder, ahead of every keyframe. A viewer hears it again
     /// only when it changed.
-    func setVideoConfig(codec: String, width: Int, height: Int) {
+    func setVideoConfig(codec: String, codecType: String, width: Int, height: Int) {
         queue.async {
-            self.encoderConfig = ["type": "video_config", "codec": codec, "width": width, "height": height, "fps": 60]
+            self.encoderConfig = ["type": "video_config", "codec": codec, "codecType": codecType, "width": width, "height": height, "fps": 60]
             self.rebuildVideoConfig()
             if let video = self.video { self.sendConfigIfNeeded(to: video) }
         }

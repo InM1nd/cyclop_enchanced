@@ -346,7 +346,8 @@
 "Add a second display the size of the PC's monitor" = "Add a second display the size of the PC's monitor";
 "Share system audio with the PC" = "Share system audio with the PC";
 "Let the PC control this Mac's mouse and keyboard" = "Let the PC control this Mac's mouse and keyboard";
-"Accessibility permission is needed for remote control." = "Accessibility permission is needed for remote control.";
+"macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop." = "macOS blocks remote control. In Accessibility, switch Cyclop off and on, or restart Cyclop.";
+"Mute this Mac's speakers while its sound plays on the PC" = "Mute this Mac's speakers while its sound plays on the PC";
 "This Mac could not add a second display. Use Mirror instead." = "This Mac could not add a second display. Use Mirror instead.";
 "Forget %@" = "Forget %@";
 "%ld paired" = "%ld paired";

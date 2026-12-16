@@ -350,6 +350,27 @@ enum CyclopLogicCheck {
         expect(Set(letters.compactMap { $0 }).count == 26 && Set(digits.compactMap { $0 }).count == 10 && Set(fkeys.compactMap { $0 }).count == 12, "every letter, digit and F-key maps to its own key")
         expect(DeskBeamInputMap.keyCode(forDOMCode: "KeyAA") == nil && DeskBeamInputMap.keyCode(forDOMCode: "keya") == nil, "unknown codes map to nothing")
 
+        // DeskBeam — protocol v2.1: HEVC
+        func bytes(_ hex: String) -> Data {
+            Data(stride(from: 0, to: hex.count, by: 2).map { UInt8(hex.dropFirst($0).prefix(2), radix: 16)! })
+        }
+        // Real parameter sets from this Mac's VideoToolbox HEVC encoder at 2560x1440.
+        let hevcVPS = bytes("40010c01ffff016000000300b0000003000003009c170240")
+        let hevcSPS = bytes("420101016000000300b0000003000003009ca001402005a16205ee45914bff2e7f13fa9a80808080")
+        let hevcPPS = bytes("4401c06084bc14c9")
+        expect(DeskBeamHEVC.nalType(hevcVPS) == DeskBeamHEVC.vpsType && DeskBeamHEVC.nalType(hevcSPS) == DeskBeamHEVC.spsType && DeskBeamHEVC.nalType(hevcPPS) == DeskBeamHEVC.ppsType, "HEVC parameter set NAL types")
+        expect(DeskBeamHEVC.codecString(fromSPS: hevcSPS) == "hvc1.1.6.L156.B0", "HEVC codec string from a real SPS, emulation bytes stripped")
+        // Low-latency rate control writes two sub-layers; the PTL starts in the same place.
+        expect(DeskBeamHEVC.codecString(fromSPS: bytes("420103016000000300b0000003000003009c0000a001402005a1")) == "hvc1.1.6.L156.B0", "HEVC codec string with sub-layers")
+        // Main 10, high tier, level 5.1, no constraint bytes.
+        expect(DeskBeamHEVC.codecString(fromSPS: bytes("420101222000000000000000000099")) == "hvc1.2.4.H153", "HEVC codec string: Main 10, high tier, no constraints")
+        expect(DeskBeamHEVC.codecString(fromSPS: bytes("42010101600000")) == nil, "HEVC codec string needs the whole PTL")
+        expect(
+            DeskBeamHEVC.prependingParameterSets(vps: Data([0x40, 0x01]), sps: Data([0x42, 0x01]), pps: Data([0x44, 0x01]), to: Data([0, 0, 0, 1, 0x26, 0x01]))
+                == Data([0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01, 0, 0, 0, 1, 0x26, 0x01]),
+            "HEVC VPS + SPS + PPS in front of the IDR, Annex B"
+        )
+
         let screen = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
         expect(DeskBeamInputMap.point(x: 0.5, y: 0.5, in: screen) == CGPoint(x: 2792, y: 720), "input point in the middle of a display")
         expect(DeskBeamInputMap.point(x: 0, y: 0, in: screen) == CGPoint(x: 1512, y: 0), "input point at the origin")

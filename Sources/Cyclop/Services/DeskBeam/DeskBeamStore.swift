@@ -26,7 +26,9 @@ final class DeskBeamStore: ObservableObject {
         let name: String
     }
 
-    @Published private(set) var isStreaming = false
+    @Published private(set) var isStreaming = false {
+        didSet { syncMacMute() }
+    }
     @Published private(set) var connectedClient: DeskBeamServer.Client?
     @Published private(set) var pairedClients: [DeskBeamServer.PairedClient] = []
     @Published private(set) var pairingCode: String?
@@ -37,7 +39,7 @@ final class DeskBeamStore: ObservableObject {
     @Published var selectedDisplayID: CGDirectDisplayID = CGMainDisplayID()
     @Published private(set) var localAddress: String?
     @Published private(set) var hasScreenPermission = CGPreflightScreenCaptureAccess()
-    @Published private(set) var hasAccessibilityPermission = AXIsProcessTrusted()
+    @Published private(set) var hasAccessibilityPermission = DeskBeamStore.canPostEvents()
     @Published var lastError: String?
 
     /// Preferences, kept so the one-click header button shares the way the
@@ -49,6 +51,7 @@ final class DeskBeamStore: ObservableObject {
     @Published var audioEnabled: Bool {
         didSet {
             UserDefaults.standard.set(audioEnabled, forKey: Self.audioKey)
+            syncMacMute()
             guard isStreaming, audioEnabled != oldValue else { return }
             capture.setAudio(audioEnabled)
             server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
@@ -57,14 +60,23 @@ final class DeskBeamStore: ObservableObject {
     @Published var controlEnabled: Bool {
         didSet {
             UserDefaults.standard.set(controlEnabled, forKey: Self.controlKey)
-            if controlEnabled { hasAccessibilityPermission = AXIsProcessTrusted() }
+            hasAccessibilityPermission = Self.canPostEvents()
             guard isStreaming, controlEnabled != oldValue else { return }
             if !controlEnabled { input.reset() }
             server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
         }
     }
 
+    /// Silence this Mac's speakers while its sound plays on the PC.
+    @Published var autoMuteMac: Bool {
+        didSet {
+            UserDefaults.standard.set(autoMuteMac, forKey: Self.autoMuteKey)
+            syncMacMute()
+        }
+    }
+
     private static let modeKey = "deskBeamMode"
+    private static let autoMuteKey = "deskBeamAutoMuteMac"
     private static let audioKey = "deskBeamAudio"
     private static let controlKey = "deskBeamControl"
 
@@ -73,6 +85,7 @@ final class DeskBeamStore: ObservableObject {
     private let server = DeskBeamServer()
     private let capture = DeskBeamCapture()
     private let input = DeskBeamInput()
+    private let macMute = DeskBeamAudioMute()
     /// Extend mode's second monitor; it exists exactly while this is held.
     private var virtualDisplay: DeskBeamVirtualDisplay?
     private var activity: NSObjectProtocol?
@@ -83,13 +96,14 @@ final class DeskBeamStore: ObservableObject {
         mode = Mode(rawValue: defaults.string(forKey: Self.modeKey) ?? "") ?? .mirror
         audioEnabled = defaults.object(forKey: Self.audioKey) as? Bool ?? true
         controlEnabled = defaults.bool(forKey: Self.controlKey)
+        autoMuteMac = defaults.object(forKey: Self.autoMuteKey) as? Bool ?? true
         pairedClients = server.pairedClients
         server.onEvent = { [weak self] event in
             MainActor.assumeIsolated { self?.handle(event) }
         }
         // Frames never touch the main thread: encoder straight to socket.
-        capture.onConfig = { [server] codec, width, height in
-            server.setVideoConfig(codec: codec, width: width, height: height)
+        capture.onConfig = { [server] codec, codecType, width, height in
+            server.setVideoConfig(codec: codec, codecType: codecType, width: width, height: height)
         }
         capture.onFrame = { [server] frame, isKeyframe in
             server.sendFrame(frame, isKeyframe: isKeyframe)
@@ -123,6 +137,7 @@ final class DeskBeamStore: ObservableObject {
         // Now, not after the capture's async stop: the app is going away.
         let display = virtualDisplay
         if isStreaming { stopStreaming(notifyPeer: false) }
+        macMute.restore()
         server.stop()
         display?.invalidate()
     }
@@ -130,7 +145,7 @@ final class DeskBeamStore: ObservableObject {
     /// Permissions included: TCC sends no notification when they change.
     func refresh() {
         hasScreenPermission = CGPreflightScreenCaptureAccess()
-        hasAccessibilityPermission = AXIsProcessTrusted()
+        hasAccessibilityPermission = Self.canPostEvents()
         refreshDisplays()
         if let port = port { localAddress = DeskBeamServer.localIPv4().map { "\($0):\(port)" } }
     }
@@ -163,6 +178,7 @@ final class DeskBeamStore: ObservableObject {
             return
         }
         hasScreenPermission = CGPreflightScreenCaptureAccess()
+        hasAccessibilityPermission = Self.canPostEvents()
         guard hasScreenPermission else {
             lastError = localized("Cyclop needs Screen Recording permission to share the screen.")
             return
@@ -175,8 +191,8 @@ final class DeskBeamStore: ObservableObject {
             // The PC's own pixels: a monitor the shape of the PC's fills it
             // edge to edge. HiDPI from 1440p up offers a sharp @2x mode next
             // to the native one; 1080p stays 1:1, or the UI comes out giant.
-            let width = client.width > 0 ? client.width : 1920
-            let height = client.height > 0 ? client.height : 1080
+            let width = client.width > 0 ? client.width : 2560
+            let height = client.height > 0 ? client.height : 1440
             guard let display = DeskBeamVirtualDisplay(
                 name: client.name.isEmpty ? "DeskBeam" : client.name,
                 width: UInt32(width), height: UInt32(height),
@@ -198,13 +214,18 @@ final class DeskBeamStore: ObservableObject {
         )
         Task {
             do {
-                try await capture.start(display: displayID, targetSize: target, audio: audio, waitForDisplay: mode == .extend)
+                let codec = try await capture.start(
+                    display: displayID, targetSize: target, audio: audio,
+                    hevc: client.supportsHEVC, waitForDisplay: mode == .extend
+                )
                 // Stopped while the capture was still spinning up.
                 guard isStreaming else { return await capture.stop() }
                 input.setDisplay(displayID)
+                // Read now, not before the await: a switch flipped while the
+                // capture started is what the session begins with.
                 server.beginSession(
                     token: token, width: target.width, height: target.height,
-                    mode: mode, audio: audioEnabled, control: controlEnabled
+                    mode: mode, codec: codec, audio: audioEnabled, control: controlEnabled
                 )
                 // Switched while starting: the capture took the old value.
                 if audioEnabled != audio { capture.setAudio(audioEnabled) }
@@ -250,17 +271,35 @@ final class DeskBeamStore: ObservableObject {
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
-        hasAccessibilityPermission = AXIsProcessTrusted()
+        // The event-posting gate has a prompt of its own; asked too, so
+        // "Allow…" does something even when Accessibility already reads on.
+        CGRequestPostEventAccess()
+        hasAccessibilityPermission = Self.canPostEvents()
+    }
+
+    /// Both gates `CGEvent.post` goes through. A switch shown on in System
+    /// Settings can still be off for this build — the entry is tied to the
+    /// signature it was granted to — and then both read false.
+    private static func canPostEvents() -> Bool {
+        AXIsProcessTrusted() && CGPreflightPostEventAccess()
+    }
+
+    /// Speakers off exactly while sound goes to the PC; called from every
+    /// switch it depends on, so each stop path puts them back.
+    private func syncMacMute() {
+        if isStreaming, audioEnabled, autoMuteMac { macMute.mute() } else { macMute.restore() }
     }
 
     /// The display's real pixels fitted into the PC's screen, capped at what
-    /// H.264 encoders accept.
+    /// the encoders accept. Never upscaled, never below the PC's own size
+    /// unless the aspect differs: a 3024x1964 MacBook fits a 1440p PC as
+    /// 2216x1440, pillarboxed — Extend is the edge-to-edge 16:9 option.
     private static func targetSize(display: CGDirectDisplayID, client: DeskBeamServer.Client) -> (width: Int, height: Int) {
         let mode = CGDisplayCopyDisplayMode(display)
         let sourceWidth = mode?.pixelWidth ?? CGDisplayPixelsWide(display)
         let sourceHeight = mode?.pixelHeight ?? CGDisplayPixelsHigh(display)
-        let maxWidth = client.width > 0 ? min(client.width, 4096) : 1920
-        let maxHeight = client.height > 0 ? min(client.height, 2304) : 1080
+        let maxWidth = client.width > 0 ? min(client.width, 4096) : 2560
+        let maxHeight = client.height > 0 ? min(client.height, 2304) : 1440
         return DeskBeamGeometry.fitSize(sourceWidth: sourceWidth, sourceHeight: sourceHeight, maxWidth: maxWidth, maxHeight: maxHeight)
     }
 
