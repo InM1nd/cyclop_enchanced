@@ -312,3 +312,31 @@
 "Projects untouched 14+ days: %@" = "Проекты без изменений 14+ дней: %@";
 "Old release builds" = "Старые версии сборок";
 "Older versions and month-old installers: %@ — newest kept" = "Прошлые версии и установщики старше месяца: %@ — новейшая остаётся";
+
+/* DeskBeam — показ экрана на Windows-компьютере */
+"DeskBeam" = "DeskBeam";
+"Share Screen" = "Показать экран";
+"Stop Sharing" = "Остановить показ";
+"Share Screen to %@" = "Показать экран на %@";
+"Waiting for DeskBeam" = "Ждём DeskBeam";
+"Starting…" = "Запуск…";
+"Copy address" = "Скопировать адрес";
+"Sharing this screen" = "Экран показывается";
+"Connected — ready to share" = "Подключён — можно показывать";
+"Screen Recording permission is needed to share." = "Для показа нужно разрешение на запись экрана.";
+"Allow…" = "Разрешить…";
+"Mirror" = "Повтор";
+"Extend (soon)" = "Расширение (скоро)";
+"Display to share" = "Какой дисплей показывать";
+"Paired PCs" = "Связанные ПК";
+"Pair PC" = "Связать ПК";
+"No PCs yet. Press Pair PC and type the code into DeskBeam on Windows." = "Компьютеров пока нет. Нажмите «Связать ПК» и введите код в DeskBeam на Windows.";
+"Code expired" = "Код истёк";
+"Cancel" = "Отмена";
+"New code" = "Новый код";
+"Online" = "В сети";
+"Forget this PC" = "Забыть этот ПК";
+"No PC connected. Open DeskBeam on Windows or pair a PC." = "Компьютер не подключён. Откройте DeskBeam на Windows или свяжите ПК.";
+"Cyclop needs Screen Recording permission to share the screen." = "Для показа экрана Cyclop нужно разрешение на запись экрана.";
+"The selected display is no longer available." = "Выбранный дисплей больше недоступен.";
+"The video encoder could not start (%ld)." = "Видеокодировщик не запустился (%ld).";

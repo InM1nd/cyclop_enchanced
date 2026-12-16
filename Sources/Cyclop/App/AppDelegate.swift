@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var privacyAllItem: NSMenuItem?
     private var privacySectionItems: [PrivacyMode.Section: NSMenuItem] = [:]
     private var idleItem: NSMenuItem?
+    private var shareItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = NotchController()
@@ -16,10 +17,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Created now, not on first open: the System screen gathers history
         // in the background while it is the chosen idle screen.
         _ = IdleScreenController.shared
+        // Listening from launch, so the Windows agent is already connected by
+        // the time anyone wants to share. No capture until they do.
+        DeskBeamStore.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         IdleScreenController.shared.hide(animated: false)
+        DeskBeamStore.shared.shutdown()
         controller?.teardown()
     }
 
@@ -62,6 +67,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         idle.target = self
         menu.addItem(idle)
         idleItem = idle
+
+        let share = NSMenuItem(
+            title: localized("Share Screen"),
+            action: #selector(toggleScreenShare),
+            keyEquivalent: ""
+        )
+        share.target = self
+        menu.addItem(share)
+        shareItem = share
 
         // Sits next to the panel switch rather than in the Settings tab: it
         // changes what the panel shows, and it is the one people look for in a
@@ -119,11 +133,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         idleItem?.state = IdleScreenController.shared.isActive ? .on : .off
     }
 
+    /// With no PC connected there is nothing to share to — the panel opens
+    /// on the DeskBeam tab, where one gets paired.
+    @objc private func toggleScreenShare() {
+        let beam = DeskBeamStore.shared
+        if beam.isStreaming || beam.isConnected {
+            beam.toggleStreaming()
+            if beam.lastError == nil { return }
+        }
+        controller?.show(.deskBeam)
+    }
+
+    private func refreshShareItem() {
+        let beam = DeskBeamStore.shared
+        shareItem?.state = beam.isStreaming ? .on : .off
+        if beam.isStreaming {
+            shareItem?.title = localized("Stop Sharing")
+        } else if let client = beam.connectedClient {
+            shareItem?.title = localized("Share Screen to %@", client.name)
+        } else {
+            shareItem?.title = localized("Share Screen")
+        }
+    }
+
     /// Everything shown is re-read when the menu opens, not kept fresh in
     /// between: a menu nobody is looking at deserves no bookkeeping.
     func menuWillOpen(_ menu: NSMenu) {
         refreshPrivacyItems()
         idleItem?.state = IdleScreenController.shared.isActive ? .on : .off
+        refreshShareItem()
     }
 
     @objc private func quit() {

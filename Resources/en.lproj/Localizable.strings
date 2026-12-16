@@ -314,3 +314,31 @@
 "Projects untouched 14+ days: %@" = "Projects untouched 14+ days: %@";
 "Old release builds" = "Old release builds";
 "Older versions and month-old installers: %@ — newest kept" = "Older versions and month-old installers: %@ — newest kept";
+
+/* DeskBeam — screen sharing to a Windows PC */
+"DeskBeam" = "DeskBeam";
+"Share Screen" = "Share Screen";
+"Stop Sharing" = "Stop Sharing";
+"Share Screen to %@" = "Share Screen to %@";
+"Waiting for DeskBeam" = "Waiting for DeskBeam";
+"Starting…" = "Starting…";
+"Copy address" = "Copy address";
+"Sharing this screen" = "Sharing this screen";
+"Connected — ready to share" = "Connected — ready to share";
+"Screen Recording permission is needed to share." = "Screen Recording permission is needed to share.";
+"Allow…" = "Allow…";
+"Mirror" = "Mirror";
+"Extend (soon)" = "Extend (soon)";
+"Display to share" = "Display to share";
+"Paired PCs" = "Paired PCs";
+"Pair PC" = "Pair PC";
+"No PCs yet. Press Pair PC and type the code into DeskBeam on Windows." = "No PCs yet. Press Pair PC and type the code into DeskBeam on Windows.";
+"Code expired" = "Code expired";
+"Cancel" = "Cancel";
+"New code" = "New code";
+"Online" = "Online";
+"Forget this PC" = "Forget this PC";
+"No PC connected. Open DeskBeam on Windows or pair a PC." = "No PC connected. Open DeskBeam on Windows or pair a PC.";
+"Cyclop needs Screen Recording permission to share the screen." = "Cyclop needs Screen Recording permission to share the screen.";
+"The selected display is no longer available." = "The selected display is no longer available.";
+"The video encoder could not start (%ld)." = "The video encoder could not start (%ld).";

@@ -5,7 +5,7 @@ import CyclopLogic
 @MainActor
 final class NotchViewModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case media, shelf, clipboard, snippets, calendar, translate, notes, teleprompter, credits, pomodoro, memory, colorPicker, settings
+        case media, shelf, clipboard, snippets, calendar, translate, notes, teleprompter, credits, pomodoro, memory, colorPicker, deskBeam, settings
         var id: String { rawValue }
 
         var symbol: String {
@@ -22,6 +22,7 @@ final class NotchViewModel: ObservableObject {
             case .pomodoro: return "timer"
             case .memory: return "memorychip"
             case .colorPicker: return "eyedropper.halffull"
+            case .deskBeam: return "display"
             case .settings: return "gearshape.fill"
             }
         }
@@ -40,6 +41,7 @@ final class NotchViewModel: ObservableObject {
             case .pomodoro: return localized("Pomodoro")
             case .memory: return localized("Memory")
             case .colorPicker: return localized("Colors")
+            case .deskBeam: return localized("DeskBeam")
             case .settings: return localized("Settings")
             }
         }
@@ -58,7 +60,7 @@ final class NotchViewModel: ObservableObject {
         /// past on the way to a track or a calendar, so it sits last,
         /// furthest from the tabs people actually rest on.
         static let leftRail: [Tab] = [.media, .shelf, .clipboard, .snippets, .calendar, .translate]
-        static let rightRail: [Tab] = [.notes, .memory, .teleprompter, .credits, .pomodoro, .colorPicker, .settings]
+        static let rightRail: [Tab] = [.notes, .memory, .teleprompter, .credits, .pomodoro, .colorPicker, .deskBeam, .settings]
 
         /// Tabs the user may hide. Settings stays so the switches remain reachable.
         static var toggleable: [Tab] {
@@ -106,6 +108,8 @@ final class NotchViewModel: ObservableObject {
             // Leaving the teleprompter stops the scroll and drops the pin, so
             // the panel goes back to obeying the pointer like everything else.
             if oldValue == .teleprompter, tab != .teleprompter { teleprompter.suspend() }
+            // Permission and addresses change behind the app's back.
+            if tab == .deskBeam { deskBeam.refresh() }
         }
     }
 
@@ -152,6 +156,8 @@ final class NotchViewModel: ObservableObject {
     let cleanup = CleanupStore()
     let colorPicker = ColorPickerStore()
     let updater = UpdateStore()
+    /// Outlives this view model — see `DeskBeamStore`.
+    let deskBeam = DeskBeamStore.shared
     /// Shared by every pane that shows something worth not showing.
     let privacy = PrivacyMode()
     /// Opens the full settings window. Set by the controller — the pane
@@ -227,14 +233,15 @@ final class NotchViewModel: ObservableObject {
                 }
                 .store(in: &cancellables)
         }
-        // These three paint the collapsed island: pomodoro's rim, memory
-        // pressure, the meeting glow. Their events are rare enough to
-        // redraw while closed — a 30 s calendar tick never reaches here
-        // because that timer is stopped with the panel.
+        // These paint the collapsed island: pomodoro's rim, memory
+        // pressure, the meeting glow, the screen-sharing glow. Their events
+        // are rare enough to redraw while closed — a 30 s calendar tick never
+        // reaches here because that timer is stopped with the panel.
         for child in [
             calendar.objectWillChange,
             pomodoro.objectWillChange,
             memory.objectWillChange,
+            deskBeam.objectWillChange,
         ] {
             child
                 .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -244,11 +251,13 @@ final class NotchViewModel: ObservableObject {
 
     /// Who owns the collapsed rim, if anyone.
     ///
-    /// A meeting ten minutes out outranks memory, which outranks pomodoro:
-    /// a call is a deadline, yellow RAM is a hint, a focus session is a
-    /// choice already in progress.
+    /// A screen being shared outranks everything: someone else is looking
+    /// at it, and that must never be a surprise. Then a meeting ten minutes
+    /// out outranks memory, which outranks pomodoro: a call is a deadline,
+    /// yellow RAM is a hint, a focus session is a choice already in progress.
     enum CollapsedRim: Equatable {
         case none
+        case deskBeam
         case meeting(pulsing: Bool)
         case memoryWarn
         case memoryCritical
@@ -257,6 +266,7 @@ final class NotchViewModel: ObservableObject {
 
     var collapsedRim: CollapsedRim {
         if rimPreview != .none { return rimPreview }
+        if deskBeam.isStreaming { return .deskBeam }
         if calendar.approaching != nil {
             return .meeting(pulsing: calendar.rimPulse)
         }
@@ -356,7 +366,7 @@ final class NotchViewModel: ObservableObject {
         case .teleprompter: geometry.tallExpandedSize
         case .credits:
             geometry.creditsExpandedSize(forRows: UsageGrid.rows(for: usageProviders.enabled.count))
-        case .memory: geometry.toolsExpandedSize
+        case .memory, .deskBeam: geometry.toolsExpandedSize
         default: geometry.expandedSize
         }
     }

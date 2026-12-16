@@ -1,0 +1,143 @@
+import CryptoKit
+import Foundation
+
+/// The parts of DeskBeam (Mac → Windows screen sharing, wire protocol v1) that
+/// can be checked without a screen, a socket or an encoder.
+
+public enum DeskBeamGeometry {
+    /// Largest size with the source's aspect that fits inside the max box,
+    /// never larger than the source itself, rounded down to even numbers —
+    /// 4:2:0 chroma is subsampled by two in both directions, so H.264 wants
+    /// even dimensions.
+    public static func fitSize(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxHeight: Int) -> (width: Int, height: Int) {
+        guard sourceWidth > 0, sourceHeight > 0 else { return (2, 2) }
+        let boxW = max(maxWidth, 2)
+        let boxH = max(maxHeight, 2)
+        // Integer math: a float scale turns 1964 × (1440 / 1964) into 1439.
+        var w = sourceWidth, h = sourceHeight
+        if w > boxW || h > boxH {
+            if w * boxH > boxW * h {
+                h = h * boxW / w
+                w = boxW
+            } else {
+                w = w * boxH / h
+                h = boxH
+            }
+        }
+        return (max(2, w & ~1), max(2, h & ~1))
+    }
+}
+
+/// The 13 bytes in front of every binary video message.
+public struct DeskBeamFrameHeader: Equatable {
+    public static let size = 13
+    public static let keyframeFlag: UInt8 = 0x01
+
+    public var flags: UInt8
+    public var timestampUs: UInt64
+    public var seq: UInt32
+
+    public init(flags: UInt8, timestampUs: UInt64, seq: UInt32) {
+        self.flags = flags
+        self.timestampUs = timestampUs
+        self.seq = seq
+    }
+
+    public var isKeyframe: Bool { flags & Self.keyframeFlag != 0 }
+
+    /// Big-endian, field after field: flags, timestamp, sequence.
+    public func encoded() -> Data {
+        var data = Data(capacity: Self.size)
+        data.append(flags)
+        withUnsafeBytes(of: timestampUs.bigEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: seq.bigEndian) { data.append(contentsOf: $0) }
+        return data
+    }
+
+    public init?(data: Data) {
+        guard data.count >= Self.size else { return nil }
+        let bytes = [UInt8](data.prefix(Self.size))
+        flags = bytes[0]
+        timestampUs = bytes[1...8].reduce(0) { $0 << 8 | UInt64($1) }
+        seq = bytes[9...12].reduce(0) { $0 << 8 | UInt32($1) }
+    }
+}
+
+public enum DeskBeamH264 {
+    public static let startCode: [UInt8] = [0, 0, 0, 1]
+
+    /// Length-prefixed NAL units (what VideoToolbox hands out) to start-code
+    /// separated ones (what the browser decoder takes). Nil on a length that
+    /// runs past the end — a truncated buffer is not worth half-sending.
+    public static func annexB(fromAVCC avcc: Data, lengthSize: Int = 4) -> Data? {
+        guard (1...4).contains(lengthSize) else { return nil }
+        let bytes = [UInt8](avcc)
+        var out = Data(capacity: bytes.count + 16)
+        var index = 0
+        while index < bytes.count {
+            guard index + lengthSize <= bytes.count else { return nil }
+            var length = 0
+            for byte in bytes[index..<index + lengthSize] { length = length << 8 | Int(byte) }
+            index += lengthSize
+            guard length > 0, index + length <= bytes.count else { return nil }
+            out.append(contentsOf: startCode)
+            out.append(contentsOf: bytes[index..<index + length])
+            index += length
+        }
+        return out
+    }
+
+    /// SPS and PPS in front of an access unit, so a keyframe decodes on its own.
+    public static func prependingParameterSets(sps: Data, pps: Data, to annexB: Data) -> Data {
+        var out = Data(capacity: sps.count + pps.count + annexB.count + 8)
+        out.append(contentsOf: startCode)
+        out.append(sps)
+        out.append(contentsOf: startCode)
+        out.append(pps)
+        out.append(annexB)
+        return out
+    }
+
+    /// `avc1.PPCCLL` — profile, constraint flags and level, straight from
+    /// the SPS bytes after the NAL header.
+    public static func codecString(fromSPS sps: Data) -> String? {
+        let bytes = [UInt8](sps)
+        guard bytes.count >= 4 else { return nil }
+        return String(format: "avc1.%02x%02x%02x", bytes[1], bytes[2], bytes[3])
+    }
+}
+
+public enum DeskBeamAuth {
+    /// HMAC-SHA256(key: UTF-8 secret, message: UTF-8 nonce) as lowercase hex.
+    public static func hmacHex(secret: String, message: String) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(secret.utf8)))
+        return hex(Data(mac))
+    }
+
+    /// Same answer for every mismatch, however early it happens.
+    public static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<x.count { diff |= x[i] ^ y[i] }
+        return diff == 0
+    }
+
+    public static func verify(hmac: String, secret: String, nonce: String) -> Bool {
+        constantTimeEquals(hmac.lowercased(), hmacHex(secret: secret, message: nonce))
+    }
+
+    /// Six digits, leading zeros kept.
+    public static func pairingCode() -> String {
+        String(format: "%06d", Int.random(in: 0..<1_000_000))
+    }
+
+    public static func randomHex(bytes count: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return hex(Data((0..<count).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))
+    }
+
+    public static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+}

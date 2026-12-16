@@ -47,6 +47,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>Cyclop показывает ближайшие встречи и кнопку подключения к ним.</string>
     <key>NSUserNotificationsUsageDescription</key>
     <string>Cyclop напоминает о созвоне за десять минут и о конце помодоро.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Cyclop ждёт подключения DeskBeam с Windows-компьютера в локальной сети, чтобы показать на нём экран этого Mac.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_deskbeam._tcp</string></array>
     <key>NSHumanReadableCopyright</key><string>MIT License</string>
 </dict>
 </plist>

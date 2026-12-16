@@ -249,6 +249,55 @@ enum CyclopLogicCheck {
         expect(system?.processes.first == HostStats.Process(name: "node server", cpu: 50, memory: 4096), "system scan process share")
         expect(RemoteSystemScan.parse("host box\nhz 100") == nil, "system scan needs the end marker")
 
+        // DeskBeam — wire protocol v1
+        func fits(_ size: (width: Int, height: Int), _ w: Int, _ h: Int) -> Bool { size.width == w && size.height == h }
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 3024, sourceHeight: 1964, maxWidth: 2560, maxHeight: 1440), 2216, 1440), "fit keeps aspect inside a smaller box")
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 1920, sourceHeight: 1080, maxWidth: 3840, maxHeight: 2160), 1920, 1080), "fit never upscales")
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 1921, sourceHeight: 1081, maxWidth: 4000, maxHeight: 4000), 1920, 1080), "fit rounds down to even")
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 3840, sourceHeight: 2160, maxWidth: 1920, maxHeight: 1200), 1920, 1080), "fit limited by width")
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 1000, sourceHeight: 1, maxWidth: 100, maxHeight: 100), 100, 2), "fit floors at 2")
+        expect(fits(DeskBeamGeometry.fitSize(sourceWidth: 0, sourceHeight: 0, maxWidth: 100, maxHeight: 100), 2, 2), "fit survives an empty source")
+
+        let header = DeskBeamFrameHeader(flags: 0x01, timestampUs: 0x0102_0304_0506_0708, seq: 0xA0B0_C0D0)
+        let packed = header.encoded()
+        expect(packed.count == 13, "frame header is 13 bytes")
+        expect([UInt8](packed) == [0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xA0, 0xB0, 0xC0, 0xD0], "frame header is big-endian")
+        expect(DeskBeamFrameHeader(data: packed) == header && header.isKeyframe, "frame header round-trips")
+        expect(DeskBeamFrameHeader(data: packed + Data([9, 9])) == header, "frame header ignores the payload after it")
+        expect(DeskBeamFrameHeader(data: packed.prefix(12)) == nil, "frame header rejects short data")
+        expect(!DeskBeamFrameHeader(flags: 0, timestampUs: 0, seq: 0).isKeyframe, "delta frame flag")
+
+        let avcc = Data([0, 0, 0, 2, 0x65, 0xAA, 0, 0, 0, 3, 0x41, 0xBB, 0xCC])
+        expect(DeskBeamH264.annexB(fromAVCC: avcc) == Data([0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x41, 0xBB, 0xCC]), "AVCC to Annex B")
+        expect(DeskBeamH264.annexB(fromAVCC: Data([0, 0, 0, 5, 0x65])) == nil, "AVCC truncated NAL rejected")
+        expect(DeskBeamH264.annexB(fromAVCC: Data([0, 0])) == nil, "AVCC truncated length rejected")
+        expect(DeskBeamH264.annexB(fromAVCC: Data()) == Data(), "AVCC empty stays empty")
+        expect(DeskBeamH264.annexB(fromAVCC: Data([0, 2, 0x65, 0x01]), lengthSize: 2) == Data([0, 0, 0, 1, 0x65, 0x01]), "AVCC 2-byte lengths")
+        let sps = Data([0x67, 0x64, 0x00, 0x32, 0xAC])
+        let pps = Data([0x68, 0xEE])
+        expect(
+            DeskBeamH264.prependingParameterSets(sps: sps, pps: pps, to: Data([0, 0, 0, 1, 0x65]))
+                == Data([0, 0, 0, 1, 0x67, 0x64, 0x00, 0x32, 0xAC, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 0, 1, 0x65]),
+            "keyframe gets SPS and PPS in front"
+        )
+        expect(DeskBeamH264.codecString(fromSPS: sps) == "avc1.640032", "codec string from SPS")
+        expect(DeskBeamH264.codecString(fromSPS: Data([0x67, 0x42, 0xE0, 0x1F])) == "avc1.42e01f", "codec string is lowercase hex")
+        expect(DeskBeamH264.codecString(fromSPS: Data([0x67, 0x64])) == nil, "codec string needs four bytes")
+
+        // Vectors from `printf 'deadbeefnonce' | openssl dgst -sha256 -hmac 'secret-key'`.
+        expect(DeskBeamAuth.hmacHex(secret: "secret-key", message: "deadbeefnonce") == "025f75d2ef4beca5425df9697a5c42b0cd7d20cba2a3336efd25cc6c793060cf", "HMAC-SHA256 hex")
+        expect(DeskBeamAuth.hmacHex(secret: "key", message: "") == "5d5d139563c95b5967b9bd9a8c9b233a9dedb45072794cd232dc1b74832607d0", "HMAC-SHA256 empty message")
+        expect(DeskBeamAuth.verify(hmac: "025F75D2EF4BECA5425DF9697A5C42B0CD7D20CBA2A3336EFD25CC6C793060CF", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify accepts uppercase hex")
+        expect(!DeskBeamAuth.verify(hmac: "025f75d2ef4beca5425df9697a5c42b0cd7d20cba2a3336efd25cc6c793060ce", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify rejects one wrong digit")
+        expect(!DeskBeamAuth.verify(hmac: "", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify rejects empty")
+        expect(DeskBeamAuth.constantTimeEquals("abc", "abc") && !DeskBeamAuth.constantTimeEquals("abc", "abd") && !DeskBeamAuth.constantTimeEquals("abc", "abcd"), "constant-time compare")
+        let codes = (0..<200).map { _ in DeskBeamAuth.pairingCode() }
+        expect(codes.allSatisfy { $0.count == 6 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }, "pairing code is six digits")
+        expect(Set(codes).count > 150, "pairing codes vary")
+        let secret = DeskBeamAuth.randomHex(bytes: 32)
+        expect(secret.count == 64 && secret == secret.lowercased() && secret.allSatisfy(\.isHexDigit), "shared secret is 64 lowercase hex")
+        expect(DeskBeamAuth.randomHex(bytes: 6).count == 12, "device id is 12 hex")
+
         if failed > 0 {
             FileHandle.standardError.write(Data("\(failed) checks failed\n".utf8))
             exit(1)

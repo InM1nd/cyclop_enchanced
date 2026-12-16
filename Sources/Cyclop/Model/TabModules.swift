@@ -29,7 +29,7 @@ final class TabModules: ObservableObject {
             case .work:
                 // Desk day: capture + agenda + focus + usage. Translate and
                 // teleprompter stay off until someone asks for them.
-                [.media, .shelf, .clipboard, .snippets, .calendar, .notes, .credits, .pomodoro, .memory, .colorPicker]
+                [.media, .shelf, .clipboard, .snippets, .calendar, .notes, .credits, .pomodoro, .memory, .colorPicker, .deskBeam]
             case .call:
                 // Meeting stretch: agenda, speaking notes, join link nearby.
                 [.calendar, .notes, .teleprompter, .media]

@@ -99,6 +99,16 @@ final class NotchController {
         settingsWindow?.present(vm: vm)
     }
 
+    /// Opens the panel on one tab, from outside it — the menu bar item.
+    func show(_ tab: NotchViewModel.Tab) {
+        guard let viewModel else { return }
+        viewModel.select(tab)
+        if !viewModel.isOpen {
+            setOpen(true)
+            pointer.setInside(true)
+        }
+    }
+
     func toggle() {
         guard let viewModel else { return }
         setOpen(!viewModel.isOpen)

@@ -76,6 +76,8 @@ struct NotchContentView: View {
         switch rim {
         case .none:
             return nil
+        case .deskBeam:
+            return DeskBeamPane.accent
         case .meeting(let pulsing):
             let neon = Color(red: 0.45, green: 0.85, blue: 1.0)
             return pulsing ? neon : neon.opacity(0.55)
@@ -132,6 +134,7 @@ struct NotchContentView: View {
                     .foregroundStyle(Color.white.opacity(0.8))
             }
             tabTrailing
+            deskBeamButton
             idleEyeButton
         }
     }
@@ -148,6 +151,37 @@ struct NotchContentView: View {
         }
         .buttonStyle(.plain)
         .help(localized("Idle Screen"))
+    }
+
+    /// One click shares the screen with the connected PC, or stops sharing.
+    /// With no PC connected there is nothing to share to, so it opens the
+    /// tab where one is paired instead.
+    private var deskBeamButton: some View {
+        let beam = vm.deskBeam
+        return Button {
+            if beam.isStreaming || beam.isConnected {
+                beam.toggleStreaming()
+                if beam.lastError != nil { vm.select(.deskBeam) }
+            } else {
+                vm.select(.deskBeam)
+            }
+        } label: {
+            Image(systemName: "display")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(beam.isStreaming ? DeskBeamPane.accent : Theme.tertiary)
+                .frame(width: 18, height: 18)
+                .overlay(alignment: .topTrailing) {
+                    if beam.isConnected, !beam.isStreaming {
+                        Circle()
+                            .fill(DeskBeamPane.ready)
+                            .frame(width: 5, height: 5)
+                            .offset(x: -1, y: 2)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(beam.isStreaming ? localized("Stop Sharing") : localized("Share Screen"))
     }
 
     @ViewBuilder
@@ -195,6 +229,13 @@ struct NotchContentView: View {
                 Text(hex)
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
+            }
+        case .deskBeam:
+            if let client = vm.deskBeam.connectedClient {
+                Text(verbatim: client.name)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.tertiary)
+                    .lineLimit(1)
             }
         case .settings:
             EmptyView()
@@ -274,6 +315,8 @@ struct NotchContentView: View {
             MemoryPane(memory: vm.memory, cleanup: vm.cleanup)
         case .colorPicker:
             ColorPickerPane(picker: vm.colorPicker)
+        case .deskBeam:
+            DeskBeamPane(beam: vm.deskBeam)
         case .settings:
             SettingsPane(
                 shelf: vm.shelf,
