@@ -3,22 +3,23 @@ import Foundation
 import Network
 import SystemConfiguration
 
-/// DeskBeam wire protocol v2.3, Mac side: one WebSocket listener for the
-/// control channel (pairing, auth, stream start/stop), the video channel
-/// (HEVC or H.264 access units and cursor shapes out, remote input and
-/// frame acks in) and the optional audio
-/// channel (PCM out; on the video channel when absent), advertised over
-/// Bonjour so the Windows tray agent finds the Mac without typing an address.
+/// DeskBeam wire protocol v3, Mac side: one WebSocket listener for the
+/// control channel (pairing, stream start/stop) and the media channels —
+/// this screen going out (`video`, `audio`) or, for Open PC, the PC's
+/// coming in (`pc_video`, `pc_audio`) — advertised over Bonjour so the
+/// Windows tray agent finds the Mac without typing an address.
 ///
-/// Every connection is opened by Windows, so the Windows firewall never asks.
+/// Every connection is opened by Windows, so the Windows firewall never
+/// asks, and every one is encrypted and authenticated both ways before a
+/// word of it is believed (`DeskBeamSecure`).
 /// All state lives on one serial queue; events reach the owner on the main
-/// thread — except remote input, which is handed over right on the queue.
+/// thread — except remote input and the PC's media, handed over right on
+/// the queue.
 final class DeskBeamServer: @unchecked Sendable {
     static let serviceType = "_deskbeam._tcp"
     static let preferredPort: UInt16 = 57820
     static let pairingLifetime: TimeInterval = 5 * 60
-    /// Wrong codes before the current one is thrown away. Six digits for five
-    /// minutes is otherwise a short loop away from guessed on a LAN.
+    /// Wrong codes before the current one is thrown away.
     static let maxPairingAttempts = 5
     /// A keyframe at 40 Mbps is several frames' worth of bytes: with only
     /// two in flight, one IDR made every next delta "late" and asked for
@@ -28,6 +29,13 @@ final class DeskBeamServer: @unchecked Sendable {
     /// Audio's own budget — 16 packets, a few hundred ms — so a burst of large video
     /// frames never starves the sound.
     static let maxAudioInFlight = 16
+    /// For the clear-text opening and the hello after it.
+    static let openingTimeout: TimeInterval = 10
+    /// Opening frames are a few hundred bytes; before a peer has proved
+    /// itself nothing bigger is even parsed.
+    static let maxOpeningBytes = 4096
+    /// Sockets that have not proved themselves yet. A PC opens three at most.
+    static let maxUnproven = 16
 
     enum Mode: String {
         case mirror, extend
@@ -43,6 +51,37 @@ final class DeskBeamServer: @unchecked Sendable {
         var supportsHEVC = false
         /// Listed `"hevc10"`: decodes HEVC Main 10 (protocol v2.3).
         var supportsHEVC10 = false
+        /// The PC lets paired Macs open it.
+        var allowsOpenPC = false
+        /// Its service is installed: UAC prompts and the lock screen work too.
+        var secureDesktop = false
+    }
+
+    /// What the PC is sending during Open PC (protocol §6.2).
+    struct PCConfig: Equatable {
+        struct Monitor: Equatable, Identifiable {
+            var id: String
+            var name: String
+        }
+        var hevc: Bool
+        var width: Int
+        var height: Int
+        var monitor: String
+        var monitors: [Monitor]
+
+        init?(_ message: [String: Any]) {
+            guard let codec = message["codecType"] as? String, ["hevc", "h264"].contains(codec),
+                  let width = DeskBeamServer.int(message["width"]), let height = DeskBeamServer.int(message["height"]),
+                  (16...16384).contains(width), (16...16384).contains(height) else { return nil }
+            hevc = codec == "hevc"
+            self.width = width
+            self.height = height
+            monitor = message["monitor"] as? String ?? ""
+            monitors = (message["monitors"] as? [[String: Any]] ?? []).prefix(16).compactMap {
+                guard let id = $0["id"] as? String, !id.isEmpty else { return nil }
+                return Monitor(id: id, name: $0["name"] as? String ?? id)
+            }
+        }
     }
 
     struct PairedClient: Codable, Equatable, Identifiable {
@@ -69,6 +108,13 @@ final class DeskBeamServer: @unchecked Sendable {
         case recoveryNeeded
         /// Text copied on the PC (protocol §8), already size-checked.
         case clipboardReceived(String)
+        /// A PC with a DeskBeam too old for the secure protocol knocked.
+        case outdatedPeer
+        /// Both name their session: one that arrives late must not act on
+        /// the next.
+        case pcConfig(PCConfig, token: String)
+        /// Open PC is over, with the PC's reason if it gave one.
+        case pcEnded(token: String, reason: String?)
     }
 
     /// Called on the main thread.
@@ -80,6 +126,12 @@ final class DeskBeamServer: @unchecked Sendable {
     /// The viewer decoded every frame up to this `seq` (protocol §5.2).
     /// Called on the server's queue, like `onInput`. Set before `start`.
     var onFrameAck: ((UInt32) -> Void)?
+    /// Open PC's picture (header and access unit, with the codec it was
+    /// announced as), sound and pointer. On the server's queue, set before
+    /// `start`.
+    var onPCFrame: ((Data, PCConfig) -> Void)?
+    var onPCAudio: ((Data) -> Void)?
+    var onPCCursor: (([String: Any]) -> Void)?
 
     let deviceName: String
     private(set) var deviceId: String
@@ -93,6 +145,12 @@ final class DeskBeamServer: @unchecked Sendable {
     /// The viewer's dedicated sound socket (protocol §4), so audio never
     /// queues behind a large keyframe. Older viewers never open one.
     private var audio: Connection?
+
+    /// Open PC: the live session's token, sockets and announced format.
+    private var pcToken: String?
+    private var pcVideo: Connection?
+    private var pcAudio: Connection?
+    private var pcConfig: PCConfig?
 
     private var pairingCode: String?
     private var pairingExpiresAt = Date.distantPast
@@ -114,12 +172,18 @@ final class DeskBeamServer: @unchecked Sendable {
     private var cursor: (hash: String, full: Data, short: Data)?
 
     private final class Connection {
-        enum Role { case unknown, control, video, audio }
+        enum Role { case unknown, control, video, audio, pcVideo, pcAudio }
         let nw: NWConnection
         var role = Role.unknown
         var client: Client?
-        var nonce: String?
-        var authenticated = false
+        /// The opening (protocol §1.1): the PC said it speaks v3, then the
+        /// handshake made `channel`. `clientId` is only a claim until the
+        /// first sealed message opens, which is also when `role` is set.
+        var greeted = false
+        var clientId = ""
+        var channel: DeskBeamSecureChannel?
+        /// The code this connection is pairing with.
+        var pairingCode: String?
         // Video only.
         var sentConfig: Data?
         /// Nothing but an IDR decodes: a new viewer, or one that asked.
@@ -154,7 +218,9 @@ final class DeskBeamServer: @unchecked Sendable {
     func stop() {
         queue.sync {
             if let control { send(["type": "stream_stop"], on: control) }
+            if pcToken != nil, let control { send(["type": "pc_stop"], on: control) }
             sessionToken = nil
+            pcToken = nil
             controlEnabled = false
             audioEnabled = false
             listener?.cancel()
@@ -164,6 +230,8 @@ final class DeskBeamServer: @unchecked Sendable {
             control = nil
             video = nil
             audio = nil
+            pcVideo = nil
+            pcAudio = nil
         }
     }
 
@@ -184,7 +252,7 @@ final class DeskBeamServer: @unchecked Sendable {
         parameters.serviceClass = .interactiveVideo
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
-        ws.maximumMessageSize = 4 << 20
+        ws.maximumMessageSize = DeskBeamSecureChannel.maxWireMessage
         parameters.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
 
         let listener: NWListener
@@ -202,7 +270,7 @@ final class DeskBeamServer: @unchecked Sendable {
         listener.service = NWListener.Service(
             name: deviceName,
             type: Self.serviceType,
-            txtRecord: NWTXTRecord(["v": "1", "name": deviceName, "id": deviceId])
+            txtRecord: NWTXTRecord(["v": "3", "name": deviceName, "id": deviceId])
         )
         listener.stateUpdateHandler = { [weak self, weak listener] state in
             guard let self, let listener, self.listener === listener else { return }
@@ -228,6 +296,7 @@ final class DeskBeamServer: @unchecked Sendable {
     }
 
     private func accept(_ nw: NWConnection) {
+        guard connections.values.filter({ $0.role == .unknown }).count < Self.maxUnproven else { return nw.cancel() }
         let connection = Connection(nw)
         connections[ObjectIdentifier(connection)] = connection
         nw.stateUpdateHandler = { [weak self, weak connection] state in
@@ -239,6 +308,10 @@ final class DeskBeamServer: @unchecked Sendable {
         }
         nw.start(queue: queue)
         receive(on: connection)
+        queue.asyncAfter(deadline: .now() + Self.openingTimeout) { [weak self, weak connection] in
+            guard let self, let connection, connection.role == .unknown else { return }
+            self.drop(connection)
+        }
     }
 
     private func drop(_ connection: Connection) {
@@ -253,6 +326,12 @@ final class DeskBeamServer: @unchecked Sendable {
             emit(.videoDisconnected)
         }
         if audio === connection { audio = nil }
+        if pcAudio === connection { pcAudio = nil }
+        if pcVideo === connection {
+            pcVideo = nil
+            finishPC(notifyPeer: true, reason: nil)
+        }
+        if control == nil { finishPC(notifyPeer: false, reason: nil) }
     }
 
     private func receive(on connection: Connection) {
@@ -262,7 +341,9 @@ final class DeskBeamServer: @unchecked Sendable {
             let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
             switch metadata?.opcode {
             case .text?:
-                if let data { self.handle(data, from: connection) }
+                if let data { self.handleOpening(data, from: connection) }
+            case .binary?:
+                if let data { self.handleSealed(data, from: connection) }
             case .close?:
                 return self.drop(connection)
             default:
@@ -275,16 +356,101 @@ final class DeskBeamServer: @unchecked Sendable {
 
     // MARK: - Messages
 
+    /// The clear-text opening. Nothing in it is trusted.
+    private func handleOpening(_ data: Data, from connection: Connection) {
+        guard connection.channel == nil, data.count <= Self.maxOpeningBytes,
+              let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = message["type"] as? String else { return drop(connection) }
+        switch type {
+        case "hello" where !connection.greeted:
+            guard Self.int(message["v"]) == 3 else {
+                emit(.outdatedPeer)
+                return drop(connection)
+            }
+            connection.greeted = true
+            sendClear([
+                "type": "welcome", "v": 3, "deviceId": deviceId, "deviceName": deviceName,
+                "pairingActive": pairingIsActive,
+            ], on: connection)
+        case "noise" where connection.greeted:
+            handshake(message, on: connection)
+        default:
+            drop(connection)
+        }
+    }
+
+    private func handshake(_ message: [String: Any], on connection: Connection) {
+        func refuse(_ reason: String) {
+            sendClear(["type": "noise_error", "reason": reason], on: connection, thenClose: true)
+        }
+        guard let clientId = message["clientId"] as? String, UUID(uuidString: clientId) != nil,
+              let first = (message["msg"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return drop(connection) }
+        let pairing = message["pairing"] as? Bool ?? false
+        let psk: Data
+        if pairing {
+            guard pairingIsActive, let code = pairingCode else { return refuse("pairing_inactive") }
+            psk = DeskBeamPairingCode.psk(code)
+            connection.pairingCode = code
+        } else {
+            guard let known = paired.first(where: { $0.clientId == clientId }),
+                  let secret = DeskBeamAuth.unhex(known.sharedSecret), secret.count == 32 else { return refuse("unknown_client") }
+            psk = secret
+        }
+        var handshake = DeskBeamHandshake(
+            prologue: DeskBeamHandshake.prologue(deviceId: deviceId, clientId: clientId, pairing: pairing), psk: psk
+        )
+        do {
+            let (reply, channel) = try handshake.respond(to: first)
+            sendClear(["type": "noise", "msg": reply.base64EncodedString()], on: connection)
+            connection.clientId = clientId
+            connection.channel = channel
+        } catch {
+            if pairing {
+                pairingFailures += 1
+                if pairingFailures >= Self.maxPairingAttempts { pairingCode = nil }
+            }
+            refuse("bad_key")
+        }
+    }
+
+    /// Everything after the opening. One message that does not open ends
+    /// the connection: the counters cannot be brought back in step.
+    private func handleSealed(_ data: Data, from connection: Connection) {
+        guard connection.channel != nil, connection.role != .unknown || data.count <= Self.maxOpeningBytes,
+              let (kind, payload) = try? connection.channel?.open(data) else { return drop(connection) }
+        switch kind {
+        case .json:
+            handle(payload, from: connection)
+        case .media:
+            switch connection.role {
+            case .pcVideo:
+                if pcVideo === connection, let pcConfig { onPCFrame?(payload, pcConfig) }
+            case .pcAudio:
+                if pcAudio === connection { onPCAudio?(payload) }
+            default:
+                drop(connection)
+            }
+        }
+    }
+
     private func handle(_ data: Data, from connection: Connection) {
         guard let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = message["type"] as? String else { return }
         switch connection.role {
         case .unknown:
             guard type == "hello" else { return drop(connection) }
-            switch message["role"] as? String {
+            // Pairing is for a control channel; media sockets belong to the
+            // PC on it.
+            let role = message["role"] as? String
+            guard role == "control" || (connection.pairingCode == nil && control?.clientId == connection.clientId) else {
+                return drop(connection)
+            }
+            switch role {
             case "control": helloControl(message, on: connection)
             case "video": helloVideo(message, on: connection)
             case "audio": helloAudio(message, on: connection)
+            case "pc_video": helloPCVideo(message, on: connection)
+            case "pc_audio": helloPCAudio(message, on: connection)
             default: drop(connection)
             }
         case .control:
@@ -306,31 +472,67 @@ final class DeskBeamServer: @unchecked Sendable {
             default:
                 break
             }
-        case .audio:
-            // Send-only: nothing the viewer says here is acted on.
+        case .pcVideo:
+            guard pcVideo === connection else { return }
+            switch type {
+            case "pc_config":
+                guard let pcToken, let config = PCConfig(message) else { return }
+                pcConfig = config
+                emit(.pcConfig(config, token: pcToken))
+            case "cursor":
+                onPCCursor?(message)
+            default:
+                break
+            }
+        case .audio, .pcAudio:
+            // Sound only, one way: nothing said here is acted on.
             break
         }
     }
 
+    /// The first sealed message: the PC is who it claims to be.
     private func helloControl(_ message: [String: Any], on connection: Connection) {
-        connection.role = .control
-        connection.client = Client(
-            id: message["clientId"] as? String ?? "",
-            name: message["clientName"] as? String ?? "",
+        let codecs = message["codecs"] as? [String] ?? []
+        let host = message["host"] as? [String: Any]
+        let reported = message["clientName"] as? String ?? ""
+        var client = Client(
+            id: connection.clientId,
+            name: reported,
             width: Self.int(message["screenWidth"]) ?? 0,
             height: Self.int(message["screenHeight"]) ?? 0,
-            supportsHEVC: (message["codecs"] as? [String])?.contains("hevc") == true,
-            supportsHEVC10: (message["codecs"] as? [String])?.contains("hevc10") == true
+            supportsHEVC: codecs.contains("hevc"),
+            supportsHEVC10: codecs.contains("hevc10"),
+            allowsOpenPC: host?["available"] as? Bool ?? false,
+            secureDesktop: host?["secureDesktop"] as? Bool ?? false
         )
-        let nonce = DeskBeamAuth.randomHex(bytes: 32)
-        connection.nonce = nonce
-        send([
-            "type": "challenge",
-            "nonce": nonce,
-            "deviceId": deviceId,
-            "deviceName": deviceName,
-            "pairingActive": pairingIsActive,
-        ], on: connection)
+        var reply: [String: Any] = ["type": "auth_ok", "deviceId": deviceId, "deviceName": deviceName]
+        if let code = connection.pairingCode {
+            // Spent, replaced or cancelled since the handshake.
+            guard pairingIsActive, code == pairingCode else { return drop(connection) }
+            pairingCode = nil
+            let secret = DeskBeamAuth.randomHex(bytes: 32)
+            if client.name.isEmpty { client.name = client.id }
+            paired.removeAll { $0.clientId == client.id }
+            paired.append(PairedClient(clientId: client.id, clientName: client.name, sharedSecret: secret))
+            save()
+            emit(.pairedClientsChanged(paired))
+            emit(.paired)
+            reply["type"] = "pair_ok"
+            reply["sharedSecret"] = secret
+        } else {
+            // Forgotten since the handshake.
+            guard let index = paired.firstIndex(where: { $0.clientId == client.id }) else { return drop(connection) }
+            if !reported.isEmpty, paired[index].clientName != reported {
+                paired[index].clientName = reported
+                save()
+                emit(.pairedClientsChanged(paired))
+            }
+            client.name = paired[index].clientName
+        }
+        connection.role = .control
+        connection.client = client
+        send(reply, on: connection)
+        promote(connection)
     }
 
     private func handleControl(_ type: String, _ message: [String: Any], on connection: Connection) {
@@ -338,19 +540,22 @@ final class DeskBeamServer: @unchecked Sendable {
             send(["type": "pong", "ts": message["ts"] ?? 0], on: connection)
             return
         }
-        guard connection.authenticated else {
-            switch type {
-            case "auth": authenticate(message, on: connection)
-            case "pair": pair(message, on: connection)
-            default: break
-            }
-            return
-        }
         switch type {
         case "display_info":
             connection.client?.width = Self.int(message["width"]) ?? connection.client?.width ?? 0
             connection.client?.height = Self.int(message["height"]) ?? connection.client?.height ?? 0
             if control === connection, let client = connection.client { emit(.controlConnected(client)) }
+        case "host_info":
+            connection.client?.allowsOpenPC = message["available"] as? Bool ?? false
+            connection.client?.secureDesktop = message["secureDesktop"] as? Bool ?? false
+            if control === connection, let client = connection.client { emit(.controlConnected(client)) }
+        case "pc_error":
+            // Named, so a late refusal cannot end the session after it.
+            guard control === connection, let token = pcToken,
+                  DeskBeamAuth.constantTimeEquals(message["sessionToken"] as? String ?? "", token) else { return }
+            finishPC(notifyPeer: false, reason: message["reason"] as? String ?? "internal")
+        case "pc_stop":
+            if control === connection { finishPC(notifyPeer: false, reason: nil) }
         case "viewer_closed":
             if control === connection { emit(.viewerClosed) }
         case "clipboard":
@@ -363,67 +568,14 @@ final class DeskBeamServer: @unchecked Sendable {
         }
     }
 
-    private func authenticate(_ message: [String: Any], on connection: Connection) {
-        let clientId = message["clientId"] as? String ?? connection.client?.id ?? ""
-        guard let nonce = connection.nonce,
-              let hmac = message["hmac"] as? String,
-              let index = paired.firstIndex(where: { $0.clientId == clientId }),
-              DeskBeamAuth.verify(hmac: hmac, secret: paired[index].sharedSecret, nonce: nonce)
-        else {
-            send(["type": "auth_required", "pairingActive": pairingIsActive], on: connection)
-            return
-        }
-        // A nonce answers once.
-        connection.nonce = nil
-        if let name = message["clientName"] as? String, !name.isEmpty, paired[index].clientName != name {
-            paired[index].clientName = name
-            save()
-            emit(.pairedClientsChanged(paired))
-        }
-        connection.client?.id = clientId
-        connection.client?.name = paired[index].clientName
-        send(["type": "auth_ok", "deviceId": deviceId, "deviceName": deviceName], on: connection)
-        promote(connection)
-    }
-
-    private func pair(_ message: [String: Any], on connection: Connection) {
-        let code = message["code"] as? String ?? ""
-        let clientId = message["clientId"] as? String ?? ""
-        guard pairingIsActive, let expected = pairingCode, !clientId.isEmpty,
-              DeskBeamAuth.constantTimeEquals(code, expected)
-        else {
-            if pairingIsActive {
-                pairingFailures += 1
-                if pairingFailures >= Self.maxPairingAttempts { pairingCode = nil }
-            }
-            send(["type": "pair_error", "reason": "Invalid or expired pairing code"], on: connection)
-            return
-        }
-        pairingCode = nil
-        let name = message["clientName"] as? String ?? connection.client?.name ?? clientId
-        let secret = DeskBeamAuth.randomHex(bytes: 32)
-        paired.removeAll { $0.clientId == clientId }
-        paired.append(PairedClient(clientId: clientId, clientName: name, sharedSecret: secret))
-        save()
-        emit(.pairedClientsChanged(paired))
-        emit(.paired)
-        connection.client?.id = clientId
-        connection.client?.name = name
-        send([
-            "type": "pair_ok",
-            "sharedSecret": secret,
-            "deviceId": deviceId,
-            "deviceName": deviceName,
-        ], on: connection)
-        promote(connection)
-    }
-
     /// The newest authenticated control connection wins: a PC that
     /// reconnected after sleep should not wait out its own stale socket.
     private func promote(_ connection: Connection) {
-        connection.authenticated = true
         if let old = control, old !== connection {
-            control = nil
+            // First in place, so that dropping the old one — whose sessions
+            // go with it — does not read as the PC being gone.
+            control = connection
+            finishPC(notifyPeer: true, reason: nil)
             drop(old)
         }
         control = connection
@@ -451,14 +603,77 @@ final class DeskBeamServer: @unchecked Sendable {
         audio = connection
     }
 
+    // MARK: - Open PC
+
+    private func ownsPCSession(_ message: [String: Any]) -> Bool {
+        guard let pcToken else { return false }
+        return DeskBeamAuth.constantTimeEquals(message["sessionToken"] as? String ?? "", pcToken)
+    }
+
+    private func helloPCVideo(_ message: [String: Any], on connection: Connection) {
+        guard ownsPCSession(message), pcVideo == nil else { return drop(connection) }
+        connection.role = .pcVideo
+        pcVideo = connection
+    }
+
+    private func helloPCAudio(_ message: [String: Any], on connection: Connection) {
+        guard ownsPCSession(message) else { return drop(connection) }
+        connection.role = .pcAudio
+        if let old = pcAudio, old !== connection { drop(old) }
+        pcAudio = connection
+    }
+
+    func beginPC(token: String, fps: Int, audio: Bool) {
+        queue.async {
+            guard let control = self.control else { return }
+            self.pcToken = token
+            self.pcConfig = nil
+            self.send([
+                "type": "pc_start",
+                "sessionToken": token,
+                "wsPort": Int(self.listener?.port?.rawValue ?? Self.preferredPort),
+                "codecs": ["hevc", "h264"],
+                "fps": fps,
+                "audio": audio,
+                "monitor": NSNull(), // the PC's own choice; switched from the window
+            ], on: control)
+        }
+    }
+
+    /// Input, options and requests for the PC being viewed (protocol §6.2).
+    func sendToPC(_ message: [String: Any]) {
+        queue.async {
+            guard let pcVideo = self.pcVideo else { return }
+            self.send(message, on: pcVideo)
+        }
+    }
+
+    /// `then` runs on the server's queue once no more media can arrive.
+    func endPC(then: @escaping () -> Void) {
+        queue.async {
+            self.finishPC(notifyPeer: true, reason: nil)
+            then()
+        }
+    }
+
+    private func finishPC(notifyPeer: Bool, reason: String?) {
+        guard let token = pcToken else { return }
+        pcToken = nil
+        pcConfig = nil
+        if notifyPeer, let control { send(["type": "pc_stop"], on: control) }
+        if let pcVideo { drop(pcVideo) }
+        if let pcAudio { drop(pcAudio) }
+        emit(.pcEnded(token: token, reason: reason))
+    }
+
     // MARK: - Pairing
 
     private var pairingIsActive: Bool { pairingCode != nil && Date() < pairingExpiresAt }
 
-    /// A fresh six-digit code, valid for five minutes or one successful pair.
+    /// A fresh code, valid for five minutes or one successful pair.
     func beginPairing() -> (code: String, expiresAt: Date) {
         queue.sync {
-            let code = DeskBeamAuth.pairingCode()
+            let code = DeskBeamPairingCode.random()
             pairingCode = code
             pairingExpiresAt = Date().addingTimeInterval(Self.pairingLifetime)
             pairingFailures = 0
@@ -475,7 +690,8 @@ final class DeskBeamServer: @unchecked Sendable {
             self.paired.removeAll { $0.clientId == clientId }
             self.save()
             self.emit(.pairedClientsChanged(self.paired))
-            if let control = self.control, control.client?.id == clientId { self.drop(control) }
+            // Media sockets first: they outlive nothing they authenticated.
+            for connection in self.connections.values where connection.clientId == clientId { self.drop(connection) }
         }
     }
 
@@ -526,7 +742,7 @@ final class DeskBeamServer: @unchecked Sendable {
     func sendClipboard(_ text: String) {
         guard text.utf8.count <= DeskBeamClipboard.maxBytes else { return }
         queue.async {
-            guard let control = self.control, control.authenticated else { return }
+            guard let control = self.control else { return }
             self.send(["type": "clipboard", "text": text], on: control)
         }
     }
@@ -599,11 +815,9 @@ final class DeskBeamServer: @unchecked Sendable {
                 }
             }
             video.inFlight += 1
-            let context = NWConnection.ContentContext(
-                identifier: "frame",
-                metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]
-            )
-            video.nw.send(content: frame, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self, weak video] _ in
+            // Sealed last: a sealed message that is not sent breaks the
+            // counters.
+            self.transmit(frame, as: .media, on: video, completion: .contentProcessed { [weak self, weak video] _ in
                 guard let self, let video else { return }
                 video.inFlight -= 1
                 if video.inFlight == 0, video.recoveryOwed {
@@ -617,20 +831,13 @@ final class DeskBeamServer: @unchecked Sendable {
     /// One audio packet. Counted on its own, never against video's frames:
     /// a burst of big frames (fast motion) must not cut the sound. Dropped
     /// only when audio itself is that far behind — late sound is worse than
-    /// a gap. On the audio socket when the viewer opened one; else on the
-    /// video socket (v1.0/v1.1 viewers), and only once a picture has gone out.
+    /// a gap.
     func sendAudio(_ packet: Data) {
         queue.async {
-            guard self.audioEnabled,
-                  let target = self.audio ?? self.video.flatMap({ $0.sentConfig != nil ? $0 : nil }),
-                  target.audioInFlight < Self.maxAudioInFlight else { return }
-            target.audioInFlight += 1
-            let context = NWConnection.ContentContext(
-                identifier: "audio",
-                metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)]
-            )
-            target.nw.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed { [weak target] _ in
-                target?.audioInFlight -= 1
+            guard self.audioEnabled, let audio = self.audio, audio.audioInFlight < Self.maxAudioInFlight else { return }
+            audio.audioInFlight += 1
+            self.transmit(packet, as: .media, on: audio, completion: .contentProcessed { [weak audio] _ in
+                audio?.audioInFlight -= 1
             })
         }
     }
@@ -672,18 +879,37 @@ final class DeskBeamServer: @unchecked Sendable {
     }
 
     private func send(_ data: Data, on connection: Connection) {
-        let context = NWConnection.ContentContext(
-            identifier: "text",
-            metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
-        )
-        connection.nw.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        transmit(data, as: .json, on: connection, completion: .idempotent)
+    }
+
+    /// The only way out once a connection is open: sealed here, on the
+    /// queue, right before it is sent.
+    private func transmit(_ data: Data, as kind: DeskBeamSecureChannel.Kind, on connection: Connection, completion: NWConnection.SendCompletion) {
+        guard let sealed = try? connection.channel?.seal(kind, data) else {
+            NSLog("Cyclop: DeskBeam could not seal %ld bytes, dropping the connection", data.count)
+            // Not from under the caller, which may still be using it.
+            queue.async { self.drop(connection) }
+            return
+        }
+        let context = NWConnection.ContentContext(identifier: "sealed", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
+        connection.nw.send(content: sealed, contentContext: context, isComplete: true, completion: completion)
+    }
+
+    /// The opening only (protocol §1.1).
+    private func sendClear(_ object: [String: Any], on connection: Connection, thenClose: Bool = false) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        let context = NWConnection.ContentContext(identifier: "opening", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connection.nw.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self, weak connection] _ in
+            guard thenClose, let self, let connection else { return }
+            self.drop(connection)
+        })
     }
 
     private func emit(_ event: Event) {
         DispatchQueue.main.async { [weak self] in self?.onEvent?(event) }
     }
 
-    private static func int(_ value: Any?) -> Int? {
+    fileprivate static func int(_ value: Any?) -> Int? {
         (value as? NSNumber)?.intValue
     }
 
@@ -694,11 +920,17 @@ final class DeskBeamServer: @unchecked Sendable {
         var clients: [PairedClient]
     }
 
-    private static let url = Support.file("deskbeam.json")
+    /// A file of its own since protocol v3: v2's secrets went over the
+    /// network in clear and must not be accepted again. Only this Mac's id
+    /// is taken over from the old one.
+    private static let url = Support.file("deskbeam-v3.json")
+    private static let v2URL = Support.file("deskbeam.json")
 
     private static func load() -> Stored? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Stored.self, from: data)
+        func read(_ url: URL) -> Stored? {
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        }
+        return read(url) ?? read(v2URL).map { Stored(deviceId: $0.deviceId, clients: []) }
     }
 
     /// Holds the shared secrets, so owner-only — and set on every write,

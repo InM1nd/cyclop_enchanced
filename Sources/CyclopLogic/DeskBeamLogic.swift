@@ -1,7 +1,6 @@
-import CryptoKit
 import Foundation
 
-/// The parts of DeskBeam (Mac → Windows screen sharing, wire protocol v2) that
+/// The parts of DeskBeam (screen sharing with a Windows PC, wire protocol v3) that
 /// can be checked without a screen, a socket or an encoder.
 
 public enum DeskBeamGeometry {
@@ -236,12 +235,6 @@ public enum DeskBeamHEVC {
 }
 
 public enum DeskBeamAuth {
-    /// HMAC-SHA256(key: UTF-8 secret, message: UTF-8 nonce) as lowercase hex.
-    public static func hmacHex(secret: String, message: String) -> String {
-        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(secret.utf8)))
-        return hex(Data(mac))
-    }
-
     /// Same answer for every mismatch, however early it happens.
     public static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
         let x = Array(a.utf8), y = Array(b.utf8)
@@ -249,15 +242,6 @@ public enum DeskBeamAuth {
         var diff: UInt8 = 0
         for i in 0..<x.count { diff |= x[i] ^ y[i] }
         return diff == 0
-    }
-
-    public static func verify(hmac: String, secret: String, nonce: String) -> Bool {
-        constantTimeEquals(hmac.lowercased(), hmacHex(secret: secret, message: nonce))
-    }
-
-    /// Six digits, leading zeros kept.
-    public static func pairingCode() -> String {
-        String(format: "%06d", Int.random(in: 0..<1_000_000))
     }
 
     public static func randomHex(bytes count: Int) -> String {

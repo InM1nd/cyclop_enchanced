@@ -316,6 +316,27 @@
 "Older versions and month-old installers: %@ — newest kept" = "Older versions and month-old installers: %@ — newest kept";
 
 /* DeskBeam — screen sharing to a Windows PC */
+"Share" = "Share";
+"Stop" = "Stop";
+"Open PC" = "Open PC";
+"Close PC" = "Close PC";
+"PC open here" = "PC open here";
+"See the PC's screen in a window here and control it" = "See the PC's screen in a window here and control it";
+"Opening this PC is turned off in DeskBeam's settings on Windows." = "Opening this PC is turned off in DeskBeam's settings on Windows.";
+"Close the PC's window first." = "Close the PC's window first.";
+"Stop sharing first." = "Stop sharing first.";
+"The PC did not answer." = "The PC did not answer.";
+"The PC ended the session." = "The PC ended the session.";
+"The PC found no way to encode its screen." = "The PC found no way to encode its screen.";
+"The PC could not capture its screen." = "The PC could not capture its screen.";
+"The PC is locked. Install the DeskBeam service on Windows to open it anyway." = "The PC is locked. Install the DeskBeam service on Windows to open it anyway.";
+"Something went wrong on the PC." = "Something went wrong on the PC.";
+"The connection to the PC was lost." = "The connection to the PC was lost.";
+"The PC has an older DeskBeam. Update it on Windows, then pair again." = "The PC has an older DeskBeam. Update it on Windows, then pair again.";
+"Connecting to %@…" = "Connecting to %@…";
+"PC monitor to show" = "PC monitor to show";
+"Mute the PC" = "Mute the PC";
+"Play the PC's sound" = "Play the PC's sound";
 "DeskBeam" = "DeskBeam";
 "Share Screen" = "Share Screen";
 "Stop Sharing" = "Stop Sharing";

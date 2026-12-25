@@ -20,6 +20,26 @@ public enum DeskBeamInputMap {
         )
     }
 
+    /// The other way, for Open PC: a key pressed here to the key the PC should
+    /// see. By position, except the modifiers: Command does what Control
+    /// does on a PC, so copy is still ⌘C; Control becomes the Windows key.
+    ///
+    /// `isISO`: on an ISO Mac keyboard the codes of the key left of 1 and
+    /// the one beside the left Shift are swapped against their position.
+    public static func pcCode(forKeyCode key: CGKeyCode, isISO: Bool) -> String? {
+        switch Int(key) {
+        case kVK_Command: return "ControlLeft"
+        case kVK_RightCommand: return "ControlRight"
+        case kVK_Control: return "MetaLeft"
+        case kVK_RightControl: return "MetaRight"
+        case kVK_ISO_Section where isISO: return "Backquote"
+        case kVK_ANSI_Grave where isISO: return "IntlBackslash"
+        default: return domCodes[Int(key)]
+        }
+    }
+
+    private static let domCodes = Dictionary(keyCodes.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+
     private static let keyCodes: [String: Int] = {
         var map: [String: Int] = [
             "KeyA": kVK_ANSI_A, "KeyB": kVK_ANSI_B, "KeyC": kVK_ANSI_C, "KeyD": kVK_ANSI_D,

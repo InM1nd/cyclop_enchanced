@@ -109,10 +109,12 @@ colour, and the Work / Call / Minimal presets with a switch for every tab.
 ## Screen sharing (DeskBeam)
 
 The **DeskBeam** tab (display icon, right rail) streams this Mac to a Windows
-PC running the [DeskBeam](https://github.com/InM1nd/deskbeam) viewer. Pair once with a
-six-digit code shown in the panel; after that the PC's tray agent finds the Mac
-over Bonjour (`_deskbeam._tcp`) and sharing is one click. Every connection is
-opened from the PC, so the Windows firewall never prompts.
+PC running [DeskBeam](https://github.com/InM1nd/deskbeam), or opens that PC in a window
+here. Pair once with the twelve-character code shown in the panel; after that the
+PC's tray agent finds the Mac over Bonjour (`_deskbeam._tcp`) and either is one
+click. Every connection is opened from the PC, so the Windows firewall never
+prompts, and every one is encrypted and authenticated both ways (Noise,
+`NNpsk0_25519_ChaChaPoly_SHA256`). DeskBeam 2.0 or newer is needed on the PC.
 
 ![The DeskBeam tab: a connected Windows PC, Mirror / Extend, and the Audio, Control, Match PC and Clipboard switches](docs/deskbeam.png)
 
@@ -132,6 +134,12 @@ opened from the PC, so the Windows firewall never prompts.
   drags, modifier clicks and scrolling. Needs Accessibility.
 - **Clipboard** — plain text copied on either side appears on the other.
   Password-manager copies stay on the Mac.
+- **Open PC** — the PC's screen in a window on this Mac, with its sound and your
+  mouse and keyboard. ⌘ acts as Ctrl, ⌃ as the Windows key, ⌥ as Alt; ⌃⌘F is
+  full screen. The title bar switches monitors and mutes. macOS keeps its own
+  shortcuts, such as ⌘Tab and ⌘Space. The PC has to be awake and logged in; UAC
+  prompts and the lock screen need the optional DeskBeam service on Windows.
+  Not at the same time as sharing.
 
 The listener runs from launch but is an idle socket until a PC connects;
 capture and encoding run only while a share is live. Mode applies from the next
@@ -573,7 +581,7 @@ Sources/Cyclop
 │   ├── PrivacyMode.swift      hiding contents: sections and reveals
 │   ├── Translator.swift       Translation.framework, direction by script
 │   ├── CalendarStore.swift    EventKit: next meetings and the call link
-│   └── DeskBeam/              screen sharing: server, capture, input, audio mute, clipboard
+│   └── DeskBeam/              screen sharing and Open PC: server, capture, input, PC window
 └── UI/                        NotchShape, tab panes, theme
 
 Sources/CyclopMediaHelper

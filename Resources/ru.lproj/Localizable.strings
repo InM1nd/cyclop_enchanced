@@ -314,6 +314,27 @@
 "Older versions and month-old installers: %@ — newest kept" = "Прошлые версии и установщики старше месяца: %@ — новейшая остаётся";
 
 /* DeskBeam — показ экрана на Windows-компьютере */
+"Share" = "Показать";
+"Stop" = "Стоп";
+"Open PC" = "Открыть ПК";
+"Close PC" = "Закрыть ПК";
+"PC open here" = "ПК открыт здесь";
+"See the PC's screen in a window here and control it" = "Экран ПК в окне на этом Mac — с мышью и клавиатурой";
+"Opening this PC is turned off in DeskBeam's settings on Windows." = "Открывать этот ПК запрещено в настройках DeskBeam на Windows.";
+"Close the PC's window first." = "Сначала закройте окно ПК.";
+"Stop sharing first." = "Сначала остановите показ.";
+"The PC did not answer." = "ПК не ответил.";
+"The PC ended the session." = "ПК завершил сеанс.";
+"The PC found no way to encode its screen." = "ПК не смог закодировать свой экран.";
+"The PC could not capture its screen." = "ПК не смог захватить свой экран.";
+"The PC is locked. Install the DeskBeam service on Windows to open it anyway." = "ПК заблокирован. Чтобы открывать его и так, установите службу DeskBeam на Windows.";
+"Something went wrong on the PC." = "На ПК что-то пошло не так.";
+"The connection to the PC was lost." = "Связь с ПК потеряна.";
+"The PC has an older DeskBeam. Update it on Windows, then pair again." = "На ПК старая версия DeskBeam. Обновите её на Windows и свяжите ПК заново.";
+"Connecting to %@…" = "Подключаемся к %@…";
+"PC monitor to show" = "Какой монитор ПК показывать";
+"Mute the PC" = "Выключить звук ПК";
+"Play the PC's sound" = "Включить звук ПК";
 "DeskBeam" = "DeskBeam";
 "Share Screen" = "Показать экран";
 "Stop Sharing" = "Остановить показ";

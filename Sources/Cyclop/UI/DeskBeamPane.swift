@@ -1,9 +1,11 @@
 import AppKit
+import CyclopLogic
 import SwiftUI
 
 /// Share this Mac with a Windows PC running DeskBeam, as two cards over one
 /// strip that fit the standard body (≈504×156 pt): the session on the left —
-/// who, Mirror or Extend, and the one button that shares; the four switches
+/// who, Mirror or Extend, and the two buttons, this screen there and that
+/// screen here; the four switches
 /// on the right, one per row so they line up; and below, whatever needs
 /// attention next — an error, a permission, a pairing code — or, when
 /// nothing does, the display, the frame rate and pairing.
@@ -74,7 +76,10 @@ struct DeskBeamPane: View {
                 Spacer(minLength: 6)
                 modePicker
                 Spacer(minLength: 6)
-                shareButton
+                HStack(spacing: 6) {
+                    shareButton
+                    openPCButton
+                }
             }
             .padding(10)
         }
@@ -101,9 +106,9 @@ struct DeskBeamPane: View {
     @ViewBuilder
     private var subtitle: some View {
         if beam.isConnected {
-            Text(verbatim: beam.isStreaming ? localized("Sharing now") : localized("Ready to share"))
+            Text(verbatim: beam.isStreaming ? localized("Sharing now") : viewing ? localized("PC open here") : localized("Ready to share"))
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(beam.isStreaming ? Self.accent : Theme.secondary)
+                .foregroundStyle(beam.isStreaming || viewing ? Self.accent : Theme.secondary)
                 .lineLimit(1)
         } else if let address = beam.localAddress {
             // For typing into the Windows agent when Bonjour cannot get through.
@@ -179,17 +184,40 @@ struct DeskBeamPane: View {
 
     private var shareButton: some View {
         let live = beam.isStreaming
-        let usable = beam.isConnected || live
-        return Button {
-            beam.toggleStreaming()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: live ? "stop.fill" : "display")
+        return bigButton(
+            live ? localized("Stop") : localized("Share"), icon: live ? "stop.fill" : "display",
+            live: live, usable: (beam.isConnected && !viewing) || live,
+            help: live ? localized("Stop Sharing") : localized("Share Screen")
+        ) { beam.toggleStreaming() }
+    }
+
+    private var viewing: Bool { beam.pcSession != .none }
+
+    private var openPCButton: some View {
+        let live = viewing
+        let allowed = beam.connectedClient?.allowsOpenPC == true
+        return bigButton(
+            live ? localized("Close PC") : localized("Open PC"), icon: live ? "xmark" : "pc",
+            live: live, usable: (allowed && !beam.isStreaming) || live,
+            help: beam.isConnected && !allowed
+                ? localized("Opening this PC is turned off in DeskBeam's settings on Windows.")
+                : localized("See the PC's screen in a window here and control it")
+        ) { beam.togglePC() }
+    }
+
+    private func bigButton(
+        _ title: String, icon: String, live: Bool, usable: Bool, help: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
-                Text(verbatim: live ? localized("Stop Sharing") : localized("Share Screen"))
-                    .font(.system(size: 11.5, weight: .semibold))
+                Text(verbatim: title)
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            .padding(.horizontal, 4)
             .foregroundStyle(live ? Color.black : .white)
             .frame(maxWidth: .infinity)
             .frame(height: 28)
@@ -203,6 +231,7 @@ struct DeskBeamPane: View {
         }
         .buttonStyle(.plain)
         .disabled(!usable)
+        .help(help)
     }
 
     // MARK: - Right card: the switches
@@ -502,8 +531,8 @@ struct DeskBeamPane: View {
             let remaining = expiresAt.timeIntervalSince(context.date)
             HStack(spacing: 8) {
                 if remaining > 0 {
-                    Text(verbatim: "\(code.prefix(3)) \(code.suffix(3))")
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    Text(verbatim: DeskBeamPairingCode.grouped(code))
+                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.white)
                         .textSelection(.enabled)
                     Text(verbatim: formatTime(remaining))

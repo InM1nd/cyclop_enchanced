@@ -7,7 +7,8 @@ import os
 
 /// DeskBeam for the panel and the menu: one-click sharing of this Mac's
 /// screen — mirrored, or as a second monitor sized to the PC's — to a
-/// paired Windows PC, with its sound and, if allowed, its mouse and keys.
+/// paired Windows PC, with its sound and, if allowed, its mouse and keys —
+/// and, the other way round, the PC's screen in a window here (Open PC).
 ///
 /// A singleton, not a view-model field: the notch view model is rebuilt
 /// whenever displays change, and plugging in a monitor must not drop the
@@ -108,6 +109,19 @@ final class DeskBeamStore: ObservableObject {
 
     static let frameRates = [60, 120]
 
+    enum PCSession { case none, opening, open }
+    /// Open PC. Never at the same time as sharing.
+    @Published private(set) var pcSession = PCSession.none
+    private var pcToken: String?
+    private var pcWindow: DeskBeamPCWindow?
+    private var pcActivity: NSObjectProtocol?
+    private let pcVideo = DeskBeamPCVideo()
+    private let pcAudio = DeskBeamPCAudio()
+    /// Until the PC's first `pc_config`: finding the screen, starting an
+    /// encoder, two handshakes.
+    private static let pcOpenTimeout: Duration = .seconds(15)
+    private static let pcAudioKey = "deskBeamPCAudio"
+
     private static let modeKey = "deskBeamMode"
     private static let fpsKey = "deskBeamFPS"
     private static let matchPCKey = "deskBeamMatchPCAspect"
@@ -140,6 +154,7 @@ final class DeskBeamStore: ObservableObject {
     /// The last share's capture stop and display release, while running.
     private var teardown: Task<Void, Never>?
     private var started = false
+    private var toldOutdated = false
 
     private init() {
         let defaults = UserDefaults.standard
@@ -173,6 +188,20 @@ final class DeskBeamStore: ObservableObject {
         server.onInput = { [input] message in
             input.handle(message)
         }
+        server.onPCFrame = { [pcVideo] frame, config in
+            pcVideo.enqueue(frame, hevc: config.hevc)
+        }
+        server.onPCAudio = { [pcAudio] packet in
+            pcAudio.play(packet)
+        }
+        server.onPCCursor = { [weak self] message in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.pcWindow?.applyCursor(message) }
+            }
+        }
+        pcVideo.onNeedsKeyframe = { [server] in
+            server.sendToPC(["type": "request_keyframe"])
+        }
         capture.onStopped = { [weak self] error in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -200,6 +229,7 @@ final class DeskBeamStore: ObservableObject {
         virtualDisplay = nil
         mirroredSourceID = nil
         if isStreaming { stopStreaming(notifyPeer: false) }
+        pcAudio.stop()
         macMute.restore()
         clipboard.stop()
         server.stop()
@@ -236,6 +266,10 @@ final class DeskBeamStore: ObservableObject {
     func toggleStreaming() {
         if isStreaming {
             stopStreaming()
+            return
+        }
+        guard pcSession == .none else {
+            lastError = localized("Close the PC's window first.")
             return
         }
         // The last share's display is still going away — while Match PC
@@ -375,6 +409,88 @@ final class DeskBeamStore: ObservableObject {
             Self.release(display, mirroredSource: source)
             teardown = nil
             if source != nil { refreshDisplays() }
+        }
+    }
+
+    // MARK: - Open PC
+
+    func togglePC() {
+        if pcSession == .none { openPC() } else { closePC() }
+    }
+
+    private func openPC() {
+        lastError = nil
+        guard !isStreaming else {
+            lastError = localized("Stop sharing first.")
+            return
+        }
+        guard let client = connectedClient else {
+            lastError = localized("No PC connected. Open DeskBeam on Windows or pair a PC.")
+            return
+        }
+        guard client.allowsOpenPC else {
+            lastError = Self.pcFailure("disabled")
+            return
+        }
+        // Left open by a session that ended by itself.
+        pcWindow?.close()
+        let token = DeskBeamAuth.randomHex(bytes: 16)
+        let audio = UserDefaults.standard.object(forKey: Self.pcAudioKey) as? Bool ?? true
+        let window = DeskBeamPCWindow(name: client.name, video: pcVideo.layer, audio: audio)
+        window.onSend = { [server] in server.sendToPC($0) }
+        window.onAudio = { UserDefaults.standard.set($0, forKey: Self.pcAudioKey) }
+        window.onClose = { [weak self, weak window] in
+            guard let self, self.pcWindow === window else { return }
+            self.pcWindow = nil
+            self.closePC()
+        }
+        pcVideo.reset()
+        pcWindow = window
+        pcToken = token
+        pcSession = .opening
+        pcActivity = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "DeskBeam Open PC")
+        window.show()
+        server.beginPC(token: token, fps: targetFPS, audio: audio)
+        Task {
+            try? await Task.sleep(for: Self.pcOpenTimeout)
+            guard pcToken == token, pcSession == .opening else { return }
+            failPC(localized("The PC did not answer."))
+        }
+    }
+
+    /// The user is done: window and session go together.
+    private func closePC() {
+        endPCSession()
+        pcWindow?.close()
+        pcWindow = nil
+    }
+
+    /// Ended by something else: the window stays and says what.
+    private func failPC(_ message: String) {
+        guard pcSession != .none else { return }
+        endPCSession()
+        pcWindow?.end(message)
+    }
+
+    private func endPCSession() {
+        guard pcSession != .none else { return }
+        pcSession = .none
+        // Before the server hears: its `pcEnded` is for a token we no longer hold.
+        pcToken = nil
+        // After the last packet, which would start the sound again.
+        server.endPC { [pcAudio] in pcAudio.stop() }
+        if let pcActivity { ProcessInfo.processInfo.endActivity(pcActivity) }
+        pcActivity = nil
+    }
+
+    private static func pcFailure(_ reason: String?) -> String {
+        switch reason {
+        case nil: return localized("The PC ended the session.")
+        case "disabled"?: return localized("Opening this PC is turned off in DeskBeam's settings on Windows.")
+        case "no_encoder"?: return localized("The PC found no way to encode its screen.")
+        case "capture_failed"?: return localized("The PC could not capture its screen.")
+        case "locked"?: return localized("The PC is locked. Install the DeskBeam service on Windows to open it anyway.")
+        default: return localized("Something went wrong on the PC.")
         }
     }
 
@@ -678,6 +794,7 @@ final class DeskBeamStore: ObservableObject {
             lastError = nil
         case .controlDisconnected:
             connectedClient = nil
+            failPC(localized("The connection to the PC was lost."))
             // No control channel, no way to tell the PC anything more.
             stopStreaming(notifyPeer: false)
         case .pairedClientsChanged(let clients):
@@ -696,6 +813,17 @@ final class DeskBeamStore: ObservableObject {
             capture.forceRecovery()
         case .clipboardReceived(let text):
             if clipboardSyncEnabled { clipboard.write(text) }
+        case .outdatedPeer:
+            // Once: it knocks every few seconds.
+            if !toldOutdated { lastError = localized("The PC has an older DeskBeam. Update it on Windows, then pair again.") }
+            toldOutdated = true
+        case .pcConfig(let config, let token):
+            guard token == pcToken else { return }
+            pcSession = .open
+            pcWindow?.apply(config)
+        case .pcEnded(let token, let reason):
+            guard token == pcToken else { return }
+            failPC(Self.pcFailure(reason))
         }
     }
 }

@@ -290,19 +290,84 @@ enum CyclopLogicCheck {
         expect(DeskBeamH264.codecString(fromSPS: Data([0x67, 0x42, 0xE0, 0x1F])) == "avc1.42e01f", "codec string is lowercase hex")
         expect(DeskBeamH264.codecString(fromSPS: Data([0x67, 0x64])) == nil, "codec string needs four bytes")
 
-        // Vectors from `printf 'deadbeefnonce' | openssl dgst -sha256 -hmac 'secret-key'`.
-        expect(DeskBeamAuth.hmacHex(secret: "secret-key", message: "deadbeefnonce") == "025f75d2ef4beca5425df9697a5c42b0cd7d20cba2a3336efd25cc6c793060cf", "HMAC-SHA256 hex")
-        expect(DeskBeamAuth.hmacHex(secret: "key", message: "") == "5d5d139563c95b5967b9bd9a8c9b233a9dedb45072794cd232dc1b74832607d0", "HMAC-SHA256 empty message")
-        expect(DeskBeamAuth.verify(hmac: "025F75D2EF4BECA5425DF9697A5C42B0CD7D20CBA2A3336EFD25CC6C793060CF", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify accepts uppercase hex")
-        expect(!DeskBeamAuth.verify(hmac: "025f75d2ef4beca5425df9697a5c42b0cd7d20cba2a3336efd25cc6c793060ce", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify rejects one wrong digit")
-        expect(!DeskBeamAuth.verify(hmac: "", secret: "secret-key", nonce: "deadbeefnonce"), "HMAC verify rejects empty")
         expect(DeskBeamAuth.constantTimeEquals("abc", "abc") && !DeskBeamAuth.constantTimeEquals("abc", "abd") && !DeskBeamAuth.constantTimeEquals("abc", "abcd"), "constant-time compare")
-        let codes = (0..<200).map { _ in DeskBeamAuth.pairingCode() }
-        expect(codes.allSatisfy { $0.count == 6 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }, "pairing code is six digits")
-        expect(Set(codes).count > 150, "pairing codes vary")
         let secret = DeskBeamAuth.randomHex(bytes: 32)
         expect(secret.count == 64 && secret == secret.lowercased() && secret.allSatisfy(\.isHexDigit), "shared secret is 64 lowercase hex")
         expect(DeskBeamAuth.randomHex(bytes: 6).count == 12, "device id is 12 hex")
+
+        // DeskBeam — wire protocol v3: secure transport. The vectors come
+        // from the reference Noise implementation the PC uses (PROTOCOL.md).
+        let psk = Data((0..<32).map { UInt8($0) })
+        let prologue = DeskBeamHandshake.prologue(deviceId: "a1b2c3d4e5f6", clientId: "11111111-2222-3333-4444-555555555555", pairing: false)
+        do {
+            var pc = DeskBeamHandshake(prologue: prologue, psk: psk, ephemeral: try .init(rawRepresentation: Data(repeating: 0x11, count: 32)))
+            var mac = DeskBeamHandshake(prologue: prologue, psk: psk, ephemeral: try .init(rawRepresentation: Data(repeating: 0x22, count: 32)))
+            let first = try pc.initiate()
+            expect(DeskBeamAuth.hex(first) == "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13dbc910b9662e97085a33828df602684a", "Noise message 1 matches the vector")
+            var (second, macSide) = try mac.respond(to: first)
+            expect(DeskBeamAuth.hex(second) == "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f207a69bb22fb0fa939ed1d5a88251d1dff", "Noise message 2 matches the vector")
+            var pcSide = try pc.complete(with: second)
+            expect(mac.handshakeHash == pc.handshakeHash && DeskBeamAuth.hex(mac.handshakeHash) == "535530bb03736507e468831115d58afcbab94f9f43ebcbc6b242beb016cf14ca", "Noise handshake hash matches the vector")
+            let ping = Data(#"{"type":"ping"}"#.utf8)
+            for (index, expected) in ["082d88d4422c972b41e7ffa77a56d77d7f890c1ebfc234771b03855f71206e60ee72113b", "43193a2b0ae5e77819c74a5b69d8d2e2d5c432084069c68a59bb3728b693d0872b44095f"].enumerated() {
+                let sealed = try pcSide.seal(.json, ping)
+                expect(DeskBeamAuth.hex(sealed) == expected, "transport PC to Mac #\(index) matches the vector")
+                let opened = try macSide.open(sealed)
+                expect(opened.kind == .json && opened.payload == ping, "transport PC to Mac #\(index) opens")
+            }
+            for (index, expected) in ["d94a3bf4886ea966885372e550e4ba45157b6c3f4fe148f10c641a521a9c152ed4cdd441", "471127a18eead68652092e30c276cd164106af634f8e9c41e2cd748b3f48a02d0973ab82"].enumerated() {
+                let sealed = try macSide.seal(.json, ping)
+                expect(DeskBeamAuth.hex(sealed) == expected, "transport Mac to PC #\(index) matches the vector")
+                expect(try pcSide.open(sealed).payload == ping, "transport Mac to PC #\(index) opens")
+            }
+            // Around the chunk edge: 65519 plaintext bytes, 5 of them header.
+            for size in [0, 65513, 65514, 65515, 2_000_000] {
+                let payload = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+                let sealed = try macSide.seal(.media, payload)
+                let opened = try pcSide.open(sealed)
+                expect(opened.kind == .media && opened.payload == payload, "\(size)-byte message survives the transport")
+            }
+            func refused(_ name: String, _ damage: (inout Data) -> Void) throws {
+                var sender = pcSide, receiver = macSide
+                var sealed = try sender.seal(.media, Data(count: 70_000))
+                damage(&sealed)
+                expect((try? receiver.open(sealed)) == nil, name)
+            }
+            try refused("a flipped bit is refused") { $0[100] ^= 1 }
+            try refused("a frame cut at a chunk boundary is refused") { $0 = Data($0.prefix(65535)) }
+            try refused("an empty frame is refused") { $0 = Data() }
+            try refused("a frame shorter than its tag is refused") { $0 = Data($0.prefix(9)) }
+            var early = pcSide, late = macSide
+            _ = try early.seal(.json, ping)
+            expect((try? late.open(try early.seal(.json, ping))) == nil, "a skipped message is refused")
+
+            var stranger = DeskBeamHandshake(prologue: prologue, psk: Data(count: 32))
+            var other = DeskBeamHandshake(prologue: DeskBeamHandshake.prologue(deviceId: "a1b2c3d4e5f6", clientId: "11111111-2222-3333-4444-555555555555", pairing: true), psk: psk)
+            for (attempt, name) in [(try stranger.initiate(), "a wrong key is refused"), (try other.initiate(), "another prologue is refused"), (Data(count: 48), "a zero point is refused"), (Data(), "an empty handshake is refused")] {
+                var victim = DeskBeamHandshake(prologue: prologue, psk: psk)
+                expect((try? victim.respond(to: attempt)) == nil, name)
+            }
+        } catch {
+            expect(false, "secure transport threw \(error)")
+        }
+        expect(DeskBeamAuth.hex(DeskBeamPairingCode.psk("K7QM2XWPD4NR")) == "54b8858a6d5781aa99adaf4b156d3bc5e6ced76ba960074591231a0515181179", "pairing key matches the vector")
+        expect(DeskBeamPairingCode.grouped("K7QM2XWPD4NR") == "K7QM-2XWP-D4NR", "pairing code grouped")
+        let codes = (0..<200).map { _ in DeskBeamPairingCode.random() }
+        expect(codes.allSatisfy { $0.count == 12 && !$0.contains(where: { "01OILU".contains($0) }) } && Set(codes).count == 200, "pairing codes are 12 unambiguous characters")
+        expect(DeskBeamAuth.unhex("00fFa0") == Data([0, 0xFF, 0xA0]) && DeskBeamAuth.unhex("abc") == nil && DeskBeamAuth.unhex("zz") == nil, "strict hex")
+
+        // DeskBeam — Open PC: Annex B in, keys out
+        let h264Unit = DeskBeamAnnexB.parse(Data([0, 0, 0, 1, 9, 0xF0, 0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 0xAA, 0, 0, 3, 1, 0xBB]), hevc: false)
+        expect(h264Unit.parameterSets == [Data([0x67, 1, 2]), Data([0x68, 3])], "H.264 parameter sets split out")
+        expect(h264Unit.sample == Data([0, 0, 0, 7, 0x65, 0xAA, 0, 0, 3, 1, 0xBB]), "H.264 slice length-prefixed, delimiter dropped, emulation byte kept")
+        let hevcUnit = DeskBeamAnnexB.parse(Data([0, 0, 1, 0x44, 1, 7, 0, 0, 1, 0x40, 1, 8, 0, 0, 1, 0x42, 1, 9, 0, 0, 1, 0x26, 1, 5]), hevc: true)
+        expect(hevcUnit.parameterSets == [Data([0x40, 1, 8]), Data([0x42, 1, 9]), Data([0x44, 1, 7])], "HEVC parameter sets in VPS, SPS, PPS order")
+        expect(DeskBeamAnnexB.parse(Data([0, 0, 1, 0x67, 1]), hevc: false).parameterSets.isEmpty, "half a set is no set")
+        expect(DeskBeamAnnexB.units(in: Data()).isEmpty && DeskBeamAnnexB.units(in: Data([1, 2, 3, 4])).isEmpty, "no start code, no units")
+        expect(DeskBeamAnnexB.parse(Data([9, 9, 0, 0, 1, 0x41, 7]).dropFirst(2), hevc: false).sample == Data([0, 0, 0, 2, 0x41, 7]), "a slice of a larger buffer parses")
+        expect(DeskBeamInputMap.pcCode(forKeyCode: 0x37, isISO: false) == "ControlLeft" && DeskBeamInputMap.pcCode(forKeyCode: 0x3B, isISO: false) == "MetaLeft" && DeskBeamInputMap.pcCode(forKeyCode: 0x3A, isISO: false) == "AltLeft", "Command is Control, Control is Windows, Option is Alt")
+        expect(DeskBeamInputMap.pcCode(forKeyCode: 0x08, isISO: true) == "KeyC" && DeskBeamInputMap.pcCode(forKeyCode: 0x33, isISO: true) == "Backspace", "plain keys keep their place on the PC")
+        expect(DeskBeamInputMap.pcCode(forKeyCode: 0x0A, isISO: true) == "Backquote" && DeskBeamInputMap.pcCode(forKeyCode: 0x32, isISO: true) == "IntlBackslash" && DeskBeamInputMap.pcCode(forKeyCode: 0x32, isISO: false) == "Backquote", "ISO keyboards swap the two corner keys back")
 
         // DeskBeam — wire protocol v2: audio and remote input
         let audio = DeskBeamAudioHeader(timestampUs: 0x0102_0304_0506_0708)

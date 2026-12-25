@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var privacySectionItems: [PrivacyMode.Section: NSMenuItem] = [:]
     private var idleItem: NSMenuItem?
     private var shareItem: NSMenuItem?
+    private var openPCItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = NotchController()
@@ -77,6 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(share)
         shareItem = share
 
+        let openPC = NSMenuItem(title: localized("Open PC"), action: #selector(togglePC), keyEquivalent: "")
+        openPC.target = self
+        menu.addItem(openPC)
+        openPCItem = openPC
+
         // Sits next to the panel switch rather than in the Settings tab: it
         // changes what the panel shows, and it is the one people look for in a
         // hurry, with the camera already running.
@@ -144,8 +150,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller?.show(.deskBeam)
     }
 
+    @objc private func togglePC() {
+        let beam = DeskBeamStore.shared
+        beam.togglePC()
+        if beam.lastError != nil { controller?.show(.deskBeam) }
+    }
+
     private func refreshShareItem() {
         let beam = DeskBeamStore.shared
+        openPCItem?.title = beam.pcSession == .none ? localized("Open PC") : localized("Close PC")
+        openPCItem?.state = beam.pcSession == .none ? .off : .on
         shareItem?.state = beam.isStreaming ? .on : .off
         if beam.isStreaming {
             shareItem?.title = localized("Stop Sharing")
