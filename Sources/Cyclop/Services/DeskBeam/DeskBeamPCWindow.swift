@@ -190,6 +190,16 @@ final class DeskBeamPCWindow: NSObject, NSWindowDelegate {
         view.releaseAll()
     }
 
+    /// Full screen fills the display whatever its shape; the view leaves
+    /// the bars.
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        window.contentResizeIncrements = NSSize(width: 1, height: 1) // drops the aspect ratio
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        fit(view.pixelSize.width > 0 ? view.pixelSize : NSSize(width: 16, height: 9))
+    }
+
     func windowWillClose(_ notification: Notification) {
         removeKeyMonitor()
         view.releaseAll()

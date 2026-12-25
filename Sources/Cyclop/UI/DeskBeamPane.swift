@@ -372,6 +372,10 @@ struct DeskBeamPane: View {
             notice(error, icon: "xmark.octagon.fill", color: Self.failure) {
                 circleButton("xmark", help: localized("Cancel")) { beam.lastError = nil }
             }
+        } else if let code = beam.pairingCode, let expiresAt = beam.pairingExpiresAt {
+            // Ahead of the permissions: the user just asked for it, and
+            // Open PC needs neither of them.
+            pairingCode(code, expiresAt: expiresAt)
         } else if !beam.hasScreenPermission {
             notice(localized("Screen Recording permission is needed to share."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
                 smallButton(localized("Allow…")) { beam.requestScreenPermission() }
@@ -383,8 +387,6 @@ struct DeskBeamPane: View {
                 }
                 .help(localized("Remove Cyclop's old Accessibility entry and ask again, then switch Cyclop on. If the warning stays, restart Cyclop."))
             }
-        } else if let code = beam.pairingCode, let expiresAt = beam.pairingExpiresAt {
-            pairingCode(code, expiresAt: expiresAt)
         } else {
             footer
         }
