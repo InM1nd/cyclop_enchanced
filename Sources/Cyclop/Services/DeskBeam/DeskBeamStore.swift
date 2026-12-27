@@ -338,6 +338,7 @@ final class DeskBeamStore: ObservableObject {
         let bitrate = client.isTV ? DeskBeamCapture.tvBitrate : wired ? DeskBeamCapture.wiredBitrate : DeskBeamCapture.wirelessBitrate
         NSLog("Cyclop: DeskBeam link wired=%d, HEVC %ld Mbps", wired ? 1 : 0, bitrate / 1_000_000)
         isStreaming = true
+        server.reserve(client.id)
         activity = ProcessInfo.processInfo.beginActivity(
             options: .idleDisplaySleepDisabled,
             reason: "DeskBeam screen sharing"

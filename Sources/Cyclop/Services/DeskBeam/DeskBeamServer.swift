@@ -156,6 +156,9 @@ final class DeskBeamServer: @unchecked Sendable {
     private var controls: [String: Connection] = [:]
     /// The one of `controls` that sessions run with. Never changes during one.
     private var control: Connection?
+    /// The device a share is being set up for: capture takes seconds to
+    /// start, and nothing that connects meanwhile may take its place.
+    private var reserved: String?
     private var video: Connection?
     /// The viewer's dedicated sound socket (protocol §4), so audio never
     /// queues behind a large keyframe. Older viewers never open one.
@@ -350,6 +353,7 @@ final class DeskBeamServer: @unchecked Sendable {
             control = nil
             // The next target must not inherit this one's session.
             sessionToken = nil
+            reserved = nil
             emit(.controlDisconnected)
             finishPC(notifyPeer: false, reason: nil)
             if let next = controls.values.first { target(next) }
@@ -618,7 +622,7 @@ final class DeskBeamServer: @unchecked Sendable {
         emitClients()
     }
 
-    private var inSession: Bool { sessionToken != nil || pcToken != nil }
+    private var inSession: Bool { reserved != nil || sessionToken != nil || pcToken != nil }
 
     private func target(_ connection: Connection) {
         control = connection
@@ -627,6 +631,16 @@ final class DeskBeamServer: @unchecked Sendable {
 
     private func emitClients() {
         emit(.clientsChanged(controls.values.compactMap(\.client).sorted { ($0.name, $0.id) < ($1.name, $1.id) }))
+    }
+
+    /// A share to this device is coming; `beginSession` or `endSession`
+    /// follows.
+    func reserve(_ clientId: String) {
+        queue.async {
+            guard !self.inSession, let connection = self.controls[clientId] else { return }
+            if connection !== self.control { self.target(connection) }
+            self.reserved = clientId
+        }
     }
 
     /// The user's pick among the connected devices; not during a session.
@@ -752,10 +766,13 @@ final class DeskBeamServer: @unchecked Sendable {
 
     // MARK: - Streaming
 
+    /// With the device `reserve` named, or — it left meanwhile — nobody.
+    ///
     /// `audio` and `control` land on this queue before `stream_start` goes
     /// out, so input that follows it is never refused for a stale switch.
     func beginSession(token: String, width: Int, height: Int, mode: Mode, codec: String, fps: Int, audio: Bool, control: Bool) {
         queue.async {
+            guard self.reserved != nil, self.reserved == self.control?.clientId else { return }
             self.sessionToken = token
             self.audioEnabled = audio
             self.controlEnabled = control
@@ -807,6 +824,7 @@ final class DeskBeamServer: @unchecked Sendable {
     func endSession(notifyPeer: Bool) {
         queue.async {
             self.sessionToken = nil
+            self.reserved = nil
             self.audioEnabled = false
             self.controlEnabled = false
             self.encoderConfig = nil

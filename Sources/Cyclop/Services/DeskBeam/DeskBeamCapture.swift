@@ -41,8 +41,8 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// or anything else. Wi-Fi gets smaller keyframes — less airtime per IDR.
     static let wiredBitrate = 65_000_000
     static let wirelessBitrate = 40_000_000
-    /// A TV shares its Wi-Fi with the Mac's: 1440p60 at 30 Mbps ran without
-    /// a stall on a TCL Google TV, 4K at 60 Mbps did not.
+    /// A TV shares its Wi-Fi with the Mac's: 1440p at 30 Mbps held 60 fps
+    /// on a TCL Google TV, 4K at 60 Mbps did not.
     static let tvBitrate = 30_000_000
 
     /// Public and persisted, unlike `NSLog`'s arguments: what was really
