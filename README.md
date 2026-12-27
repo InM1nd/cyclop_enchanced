@@ -43,7 +43,7 @@ How that works is below. (The screenshots here use sample data.)
 | **Pomodoro** | Focus and break from the notch; the collapsed island carries the phase colour while a session is running |
 | **Memory** | The same pressure graph Activity Monitor draws (green / yellow / red), plus a list of caches that are safe to drop. The notch glows **only on red** — yellow on the graph is ordinary work, especially on 16 GB. An optional RAM-% glow sits in Settings, off by default |
 | **Colors** | An eyedropper; the value copies as HEX |
-| **Screen (DeskBeam)** | One click shares this Mac's screen to a paired Windows PC running [DeskBeam](https://github.com/InM1nd/deskbeam): mirrored, or as a second monitor. System audio, remote mouse and keyboard, shared clipboard. [Details below](#screen-sharing-deskbeam) |
+| **Screen (DeskBeam)** | One click shares this Mac's screen to a paired Windows PC or Google TV running [DeskBeam](https://github.com/InM1nd/deskbeam): mirrored, or as a second monitor. System audio, remote mouse and keyboard, shared clipboard. [Details below](#screen-sharing-deskbeam) |
 
 The panel opens when the pointer reaches the notch and collapses when it leaves.
 Tabs switch on hover as well — but only if the pointer has come to rest on the
@@ -118,6 +118,11 @@ prompts, and every one is encrypted and authenticated both ways (Noise,
 
 ![The DeskBeam tab: a connected Windows PC, Mirror / Extend, and the Audio, Control, Match PC and Clipboard switches](docs/deskbeam.png)
 
+- **TV** — a Google TV with [DeskBeam for TV](https://github.com/InM1nd/deskbeam#deskbeam-on-a-tv-android-tv--google-tv)
+  works the same way: mirrored or as a second monitor, with the Mac's sound,
+  at up to 60 fps. Open DeskBeam on the TV and it becomes where **Share** goes;
+  with a PC connected as well, the name at the top of the tab is a menu to pick
+  one. Nothing copied on the Mac is ever sent to a TV.
 - **Mirror** — the PC shows the selected Mac display.
 - **Match PC** — a Mirror option, on by default, for a PC of another shape
   (a 16:9 monitor against a 16:10 MacBook). Cyclop creates a virtual display

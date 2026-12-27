@@ -2,7 +2,7 @@ import AppKit
 import CyclopLogic
 import SwiftUI
 
-/// Share this Mac with a Windows PC running DeskBeam, as two cards over one
+/// Share this Mac with a Windows PC or a TV running DeskBeam, as two cards over one
 /// strip that fit the standard body (≈504×156 pt): the session on the left —
 /// who, Mirror or Extend, and the two buttons, this screen there and that
 /// screen here; the four switches
@@ -55,7 +55,7 @@ struct DeskBeamPane: View {
     }
 
     private var awaitingAccessibility: Bool {
-        beam.controlEnabled && !beam.hasAccessibilityPermission
+        beam.controlEnabled && !toTV && !beam.hasAccessibilityPermission
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -92,14 +92,42 @@ struct DeskBeamPane: View {
                 .frame(width: 8, height: 8)
                 .shadow(color: beam.isStreaming ? Self.accent.opacity(0.7) : .clear, radius: 4)
             VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: beam.connectedClient?.name ?? localized("Waiting for DeskBeam"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                name
                 subtitle
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    private var toTV: Bool { beam.connectedClient?.isTV == true }
+
+    /// Where Share goes — a menu once there is a choice.
+    @ViewBuilder
+    private var name: some View {
+        let label = Text(verbatim: beam.connectedClient?.name ?? localized("Waiting for DeskBeam"))
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.white)
+        if beam.connectedClients.count > 1 {
+            Menu {
+                ForEach(beam.connectedClients, id: \.id) { client in
+                    Button { beam.select(client) } label: {
+                        Label(client.name, systemImage: client.isTV ? "tv" : "pc")
+                    }
+                }
+            } label: {
+                label + Text(verbatim: " ▾").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .lineLimit(1)
+            .padding(.leading, -3) // the menu button's own inset
+            // A session belongs to one device from start to end.
+            .disabled(beam.isStreaming || viewing)
+            .help(localized("Choose the device to share to"))
+        } else {
+            label
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 
@@ -143,8 +171,8 @@ struct DeskBeamPane: View {
 
     private var modePicker: some View {
         HStack(spacing: 2) {
-            segment(localized("Mirror"), icon: "rectangle.on.rectangle", mode: .mirror, help: localized("Show this screen on the PC"))
-            segment(localized("Extend"), icon: "rectangle.split.2x1", mode: .extend, help: localized("Add a second display the size of the PC's monitor"))
+            segment(localized("Mirror"), icon: "rectangle.on.rectangle", mode: .mirror, help: toTV ? localized("Show this screen on the TV") : localized("Show this screen on the PC"))
+            segment(localized("Extend"), icon: "rectangle.split.2x1", mode: .extend, help: toTV ? localized("Use the TV as a second display") : localized("Add a second display the size of the PC's monitor"))
         }
         .padding(2)
         .background(
@@ -185,7 +213,7 @@ struct DeskBeamPane: View {
     private var shareButton: some View {
         let live = beam.isStreaming
         return bigButton(
-            live ? localized("Stop") : localized("Share"), icon: live ? "stop.fill" : "display",
+            live ? localized("Stop") : localized("Share"), icon: live ? "stop.fill" : toTV ? "tv" : "display",
             live: live, usable: (beam.isConnected && !viewing) || live,
             help: live ? localized("Stop Sharing") : localized("Share Screen")
         ) { beam.toggleStreaming() }
@@ -195,11 +223,11 @@ struct DeskBeamPane: View {
 
     private var openPCButton: some View {
         let live = viewing
-        let allowed = beam.connectedClient?.allowsOpenPC == true
+        let allowed = beam.openablePC != nil
         return bigButton(
             live ? localized("Close PC") : localized("Open PC"), icon: live ? "xmark" : "pc",
             live: live, usable: (allowed && !beam.isStreaming) || live,
-            help: beam.isConnected && !allowed
+            help: beam.connectedClients.contains { !$0.isTV } && !allowed
                 ? localized("Opening this PC is turned off in DeskBeam's settings on Windows.")
                 : localized("See the PC's screen in a window here and control it")
         ) { beam.togglePC() }
@@ -242,7 +270,7 @@ struct DeskBeamPane: View {
                 row(
                     localized("Audio"),
                     icon: beam.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                    help: localized("Share system audio with the PC")
+                    help: toTV ? localized("Play this Mac's sound on the TV") : localized("Share system audio with the PC")
                 ) {
                     if beam.audioEnabled { muteMacChip }
                     toggle(localized("Audio"), $beam.audioEnabled)
@@ -256,13 +284,15 @@ struct DeskBeamPane: View {
                 ) {
                     toggle(localized("Control"), $beam.controlEnabled)
                 }
+                .disabled(toTV)
+                .opacity(toTV ? 0.45 : 1)
                 divider
                 row(
-                    localized("Match PC"),
+                    toTV ? localized("Match TV") : localized("Match PC"),
                     icon: "aspectratio",
                     help: beam.mode == .extend
-                        ? localized("Extend always has the PC monitor's shape")
-                        : localized("Match the PC monitor's aspect ratio (no black bars)")
+                        ? toTV ? localized("Extend always has the TV's shape") : localized("Extend always has the PC monitor's shape")
+                        : toTV ? localized("Match the TV's aspect ratio (no black bars)") : localized("Match the PC monitor's aspect ratio (no black bars)")
                 ) {
                     if beam.mode == .extend {
                         Text(verbatim: pcAspect)
@@ -273,7 +303,7 @@ struct DeskBeamPane: View {
                             .background(Capsule(style: .continuous).fill(Color.white.opacity(0.06)))
                     } else {
                         // Decided when sharing starts, like the mode.
-                        toggle(localized("Match PC"), $beam.matchPCAspect)
+                        toggle(toTV ? localized("Match TV") : localized("Match PC"), $beam.matchPCAspect)
                             .disabled(beam.isStreaming)
                             .opacity(beam.isStreaming ? 0.55 : 1)
                     }
@@ -380,7 +410,7 @@ struct DeskBeamPane: View {
             notice(localized("Screen Recording permission is needed to share."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
                 smallButton(localized("Allow…")) { beam.requestScreenPermission() }
             }
-        } else if beam.controlEnabled, !beam.hasAccessibilityPermission {
+        } else if awaitingAccessibility {
             notice(localized("macOS blocks remote control. Reset the old Accessibility entry."), icon: "exclamationmark.triangle.fill", color: Self.warning) {
                 smallButton(localized("Reset & Allow"), icon: "arrow.counterclockwise") {
                     beam.resetAndRequestAccessibilityPermission()
@@ -412,7 +442,7 @@ struct DeskBeamPane: View {
             frameRatePicker
             Spacer(minLength: 0)
             pairedMenu
-            smallButton(localized("Pair PC"), icon: "plus") { beam.beginPairing() }
+            smallButton(localized("Pair"), icon: "plus") { beam.beginPairing() }
         }
         .padding(.horizontal, 2)
     }
@@ -500,14 +530,14 @@ struct DeskBeamPane: View {
         .help(help)
     }
 
-    /// Paired PCs, one "forget" each, folded into a menu: the list would
+    /// Paired devices, one "forget" each, folded into a menu: the list would
     /// otherwise be what makes the pane tall.
     @ViewBuilder
     private var pairedMenu: some View {
         if !beam.pairedClients.isEmpty {
             Menu {
                 ForEach(beam.pairedClients) { client in
-                    let online = beam.connectedClient?.id == client.clientId
+                    let online = beam.connectedClients.contains { $0.id == client.clientId }
                     Button(role: .destructive) {
                         beam.removeClient(client.clientId)
                     } label: {
@@ -522,7 +552,7 @@ struct DeskBeamPane: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(localized("Paired PCs"))
+            .help(localized("Paired devices"))
         }
     }
 
@@ -540,7 +570,7 @@ struct DeskBeamPane: View {
                     Text(verbatim: formatTime(remaining))
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .foregroundStyle(Self.accent)
-                    Text(verbatim: localized("Type this code into DeskBeam on Windows"))
+                    Text(verbatim: localized("Enter this code in DeskBeam on the PC or TV"))
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)

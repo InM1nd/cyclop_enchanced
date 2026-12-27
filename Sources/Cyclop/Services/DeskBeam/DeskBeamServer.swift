@@ -55,6 +55,12 @@ final class DeskBeamServer: @unchecked Sendable {
         var allowsOpenPC = false
         /// Its service is installed: UAC prompts and the lock screen work too.
         var secureDesktop = false
+        /// DeskBeam on a TV: a screen and speakers, nothing to control the
+        /// Mac with and no clipboard. It is connected only while it is open
+        /// on the TV.
+        var isTV = false
+        /// The most frames a second it can show, if it said.
+        var maxFPS: Int?
     }
 
     /// What the PC is sending during Open PC (protocol §6.2).
@@ -94,8 +100,13 @@ final class DeskBeamServer: @unchecked Sendable {
     enum Event {
         case listening(port: UInt16)
         case failed(String)
+        /// The device a share goes to: a new one, or news about it.
         case controlConnected(Client)
+        /// That device is gone, and any session with it. Another one may
+        /// take its place right after.
         case controlDisconnected
+        /// Every device connected right now.
+        case clientsChanged([Client])
         case pairedClientsChanged([PairedClient])
         /// A pairing code was spent.
         case paired
@@ -140,6 +151,10 @@ final class DeskBeamServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.cyclop.deskbeam.server")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: Connection] = [:]
+    /// Every authenticated control connection, by client id: a PC and a TV
+    /// stay connected side by side.
+    private var controls: [String: Connection] = [:]
+    /// The one of `controls` that sessions run with. Never changes during one.
     private var control: Connection?
     private var video: Connection?
     /// The viewer's dedicated sound socket (protocol §4), so audio never
@@ -227,6 +242,7 @@ final class DeskBeamServer: @unchecked Sendable {
             listener = nil
             for connection in connections.values { connection.nw.cancel() }
             connections.removeAll()
+            controls.removeAll()
             control = nil
             video = nil
             audio = nil
@@ -317,10 +333,6 @@ final class DeskBeamServer: @unchecked Sendable {
     private func drop(_ connection: Connection) {
         guard connections.removeValue(forKey: ObjectIdentifier(connection)) != nil else { return }
         connection.nw.cancel()
-        if control === connection {
-            control = nil
-            emit(.controlDisconnected)
-        }
         if video === connection {
             video = nil
             emit(.videoDisconnected)
@@ -331,7 +343,18 @@ final class DeskBeamServer: @unchecked Sendable {
             pcVideo = nil
             finishPC(notifyPeer: true, reason: nil)
         }
-        if control == nil { finishPC(notifyPeer: false, reason: nil) }
+        // Not when a newer connection of the same device took over.
+        guard controls[connection.clientId] === connection else { return }
+        controls[connection.clientId] = nil
+        if control === connection {
+            control = nil
+            // The next target must not inherit this one's session.
+            sessionToken = nil
+            emit(.controlDisconnected)
+            finishPC(notifyPeer: false, reason: nil)
+            if let next = controls.values.first { target(next) }
+        }
+        emitClients()
     }
 
     private func receive(on connection: Connection) {
@@ -503,7 +526,9 @@ final class DeskBeamServer: @unchecked Sendable {
             supportsHEVC: codecs.contains("hevc"),
             supportsHEVC10: codecs.contains("hevc10"),
             allowsOpenPC: host?["available"] as? Bool ?? false,
-            secureDesktop: host?["secureDesktop"] as? Bool ?? false
+            secureDesktop: host?["secureDesktop"] as? Bool ?? false,
+            isTV: message["deviceType"] as? String == "tv",
+            maxFPS: Self.int(message["maxFps"]).flatMap { (24...240).contains($0) ? $0 : nil }
         )
         var reply: [String: Any] = ["type": "auth_ok", "deviceId": deviceId, "deviceName": deviceName]
         if let code = connection.pairingCode {
@@ -545,10 +570,12 @@ final class DeskBeamServer: @unchecked Sendable {
             connection.client?.width = Self.int(message["width"]) ?? connection.client?.width ?? 0
             connection.client?.height = Self.int(message["height"]) ?? connection.client?.height ?? 0
             if control === connection, let client = connection.client { emit(.controlConnected(client)) }
+            emitClients()
         case "host_info":
             connection.client?.allowsOpenPC = message["available"] as? Bool ?? false
             connection.client?.secureDesktop = message["secureDesktop"] as? Bool ?? false
             if control === connection, let client = connection.client { emit(.controlConnected(client)) }
+            emitClients()
         case "pc_error":
             // Named, so a late refusal cannot end the session after it.
             guard control === connection, let token = pcToken,
@@ -559,8 +586,8 @@ final class DeskBeamServer: @unchecked Sendable {
         case "viewer_closed":
             if control === connection { emit(.viewerClosed) }
         case "clipboard":
-            // Only the current PC; oversized text is dropped, not truncated.
-            guard control === connection, let text = message["text"] as? String,
+            // Any connected PC; oversized text is dropped, not truncated.
+            guard connection.client?.isTV == false, let text = message["text"] as? String,
                   !text.isEmpty, text.utf8.count <= DeskBeamClipboard.maxBytes else { return }
             emit(.clipboardReceived(text))
         default:
@@ -568,18 +595,46 @@ final class DeskBeamServer: @unchecked Sendable {
         }
     }
 
-    /// The newest authenticated control connection wins: a PC that
-    /// reconnected after sleep should not wait out its own stale socket.
+    /// A device's newest connection wins: one that reconnected after sleep
+    /// should not wait out its own stale socket. Other devices stay.
     private func promote(_ connection: Connection) {
-        if let old = control, old !== connection {
-            // First in place, so that dropping the old one — whose sessions
-            // go with it — does not read as the PC being gone.
-            control = connection
-            finishPC(notifyPeer: true, reason: nil)
+        let old = controls.updateValue(connection, forKey: connection.clientId)
+        if let old, old !== connection {
+            if control === old {
+                // In place first, so that dropping the old one — whose
+                // sessions go with it — does not read as the device being gone.
+                control = connection
+                finishPC(notifyPeer: true, reason: nil)
+                target(connection)
+                // DeskBeam on the TV drops its picture along with the old
+                // control connection: a share to it is over.
+                if sessionToken != nil, connection.client?.isTV == true { emit(.viewerClosed) }
+            }
             drop(old)
         }
+        // A TV is connected only while someone has DeskBeam open on it:
+        // that is where they want the picture. A PC always is.
+        if control == nil || (connection.client?.isTV == true && !inSession) { target(connection) }
+        emitClients()
+    }
+
+    private var inSession: Bool { sessionToken != nil || pcToken != nil }
+
+    private func target(_ connection: Connection) {
         control = connection
         if let client = connection.client { emit(.controlConnected(client)) }
+    }
+
+    private func emitClients() {
+        emit(.clientsChanged(controls.values.compactMap(\.client).sorted { ($0.name, $0.id) < ($1.name, $1.id) }))
+    }
+
+    /// The user's pick among the connected devices; not during a session.
+    func setTarget(_ clientId: String) {
+        queue.async {
+            guard !self.inSession, let connection = self.controls[clientId], connection !== self.control else { return }
+            self.target(connection)
+        }
     }
 
     private func helloVideo(_ message: [String: Any], on connection: Connection) {
@@ -738,12 +793,14 @@ final class DeskBeamServer: @unchecked Sendable {
         }
     }
 
-    /// Text copied on this Mac, to the authenticated PC (protocol §8).
+    /// Text copied on this Mac, to every connected PC (protocol §8). Never
+    /// to a TV, which has no use for it.
     func sendClipboard(_ text: String) {
         guard text.utf8.count <= DeskBeamClipboard.maxBytes else { return }
         queue.async {
-            guard let control = self.control else { return }
-            self.send(["type": "clipboard", "text": text], on: control)
+            for connection in self.controls.values where connection.client?.isTV == false {
+                self.send(["type": "clipboard", "text": text], on: connection)
+            }
         }
     }
 

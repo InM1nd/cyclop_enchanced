@@ -34,7 +34,10 @@ final class DeskBeamStore: ObservableObject {
             syncCursor()
         }
     }
-    @Published private(set) var connectedClient: DeskBeamServer.Client? {
+    /// Where Share goes, and Open PC if it can.
+    @Published private(set) var connectedClient: DeskBeamServer.Client?
+    /// Everything connected right now, `connectedClient` included.
+    @Published private(set) var connectedClients: [DeskBeamServer.Client] = [] {
         didSet { syncClipboard() }
     }
     @Published private(set) var pairedClients: [DeskBeamServer.PairedClient] = []
@@ -61,7 +64,7 @@ final class DeskBeamStore: ObservableObject {
             syncMacMute()
             guard isStreaming, audioEnabled != oldValue else { return }
             capture.setAudio(audioEnabled)
-            server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
+            server.sendStreamOptions(audio: audioEnabled, control: remoteControl)
         }
     }
     @Published var controlEnabled: Bool {
@@ -72,8 +75,8 @@ final class DeskBeamStore: ObservableObject {
             guard isStreaming, controlEnabled != oldValue else { return }
             if !controlEnabled { input.reset() }
             // The PC draws its own pointer while it controls: none in the picture.
-            capture.setCursorInVideo(!controlEnabled)
-            server.sendStreamOptions(audio: audioEnabled, control: controlEnabled)
+            capture.setCursorInVideo(!remoteControl)
+            server.sendStreamOptions(audio: audioEnabled, control: remoteControl)
         }
     }
 
@@ -131,6 +134,16 @@ final class DeskBeamStore: ObservableObject {
     private static let controlKey = "deskBeamControl"
 
     var isConnected: Bool { connectedClient != nil }
+
+    /// Control, where there is something to control with. A TV has no
+    /// pointer of its own, so the Mac's has to be in the picture.
+    private var remoteControl: Bool { controlEnabled && connectedClient?.isTV != true }
+
+    /// The PC that Open PC opens: the current device, or — with a TV
+    /// current — whichever PC allows it.
+    var openablePC: DeskBeamServer.Client? {
+        connectedClient?.allowsOpenPC == true ? connectedClient : connectedClients.first(where: \.allowsOpenPC)
+    }
 
     private let server = DeskBeamServer()
     private let capture = DeskBeamCapture()
@@ -283,7 +296,7 @@ final class DeskBeamStore: ObservableObject {
         }
         lastError = nil
         guard let client = connectedClient else {
-            lastError = localized("No PC connected. Open DeskBeam on Windows or pair a PC.")
+            lastError = localized("Nothing is connected. Open DeskBeam on the PC or TV, or pair one.")
             return
         }
         refreshPermissions()
@@ -295,7 +308,7 @@ final class DeskBeamStore: ObservableObject {
         let mode = self.mode
         // One rate for display, capture and encoder; lowered to 60 below if
         // the virtual display refuses more.
-        var fps = targetFPS
+        var fps = min(targetFPS, client.maxFPS ?? targetFPS)
         var displayID = selectedDisplayID
         var target = Self.targetSize(display: displayID, client: client)
         if mode == .extend {
@@ -319,9 +332,10 @@ final class DeskBeamStore: ObservableObject {
         let wantsMatch = mode == .mirror && matchPCAspect
         let token = DeskBeamAuth.randomHex(bytes: 16)
         let audio = audioEnabled
-        let control = controlEnabled
+        let control = remoteControl
         let wired = server.isWiredConnection
-        let bitrate = wired ? DeskBeamCapture.wiredBitrate : DeskBeamCapture.wirelessBitrate
+        // The link's kind is this Mac's; a TV is on Wi-Fi whatever that is.
+        let bitrate = client.isTV ? DeskBeamCapture.tvBitrate : wired ? DeskBeamCapture.wiredBitrate : DeskBeamCapture.wirelessBitrate
         NSLog("Cyclop: DeskBeam link wired=%d, HEVC %ld Mbps", wired ? 1 : 0, bitrate / 1_000_000)
         isStreaming = true
         activity = ProcessInfo.processInfo.beginActivity(
@@ -378,11 +392,11 @@ final class DeskBeamStore: ObservableObject {
                 // capture started is what the session begins with.
                 server.beginSession(
                     token: token, width: target.width, height: target.height,
-                    mode: mode, codec: codec, fps: rate, audio: audioEnabled, control: controlEnabled
+                    mode: mode, codec: codec, fps: rate, audio: audioEnabled, control: remoteControl
                 )
                 // Switched while starting: the capture took the old value.
                 if audioEnabled != audio { capture.setAudio(audioEnabled) }
-                if controlEnabled != control { capture.setCursorInVideo(!controlEnabled) }
+                if remoteControl != control { capture.setCursorInVideo(!remoteControl) }
             } catch {
                 guard isStreaming else { return }
                 lastError = error.localizedDescription
@@ -424,14 +438,15 @@ final class DeskBeamStore: ObservableObject {
             lastError = localized("Stop sharing first.")
             return
         }
-        guard let client = connectedClient else {
-            lastError = localized("No PC connected. Open DeskBeam on Windows or pair a PC.")
+        guard isConnected else {
+            lastError = localized("Nothing is connected. Open DeskBeam on the PC or TV, or pair one.")
             return
         }
-        guard client.allowsOpenPC else {
-            lastError = Self.pcFailure("disabled")
+        guard let client = openablePC else {
+            lastError = connectedClients.contains { !$0.isTV } ? Self.pcFailure("disabled") : localized("No PC is connected.")
             return
         }
+        server.setTarget(client.id)
         // Left open by a session that ended by itself.
         pcWindow?.close()
         let token = DeskBeamAuth.randomHex(bytes: 16)
@@ -727,9 +742,16 @@ final class DeskBeamStore: ObservableObject {
 
     private static var lastLoggedAccess = -1
 
+    /// The user's pick among the connected devices, between sessions.
+    func select(_ client: DeskBeamServer.Client) {
+        guard !isStreaming, pcSession == .none else { return }
+        lastError = nil
+        server.setTarget(client.id)
+    }
+
     /// Clipboard watched exactly while a PC is connected and sync is on.
     private func syncClipboard() {
-        if isConnected, clipboardSyncEnabled {
+        if clipboardSyncEnabled, connectedClients.contains(where: { !$0.isTV }) {
             clipboard.start { [server] text in server.sendClipboard(text) }
         } else {
             clipboard.stop()
@@ -745,7 +767,7 @@ final class DeskBeamStore: ObservableObject {
     /// The pointer's shape goes to the PC exactly while it draws its own:
     /// streaming with control on. No timer otherwise.
     private func syncCursor() {
-        if isStreaming, controlEnabled { cursor.start() } else { cursor.stop() }
+        if isStreaming, remoteControl { cursor.start() } else { cursor.stop() }
     }
 
     /// The display's real pixels fitted into the PC's screen, capped at what
@@ -797,6 +819,8 @@ final class DeskBeamStore: ObservableObject {
             failPC(localized("The connection to the PC was lost."))
             // No control channel, no way to tell the PC anything more.
             stopStreaming(notifyPeer: false)
+        case .clientsChanged(let clients):
+            if clients != connectedClients { connectedClients = clients }
         case .pairedClientsChanged(let clients):
             pairedClients = clients
         case .paired:
