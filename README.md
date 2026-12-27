@@ -5,7 +5,7 @@
 The MacBook notch as a working tool. A native SwiftUI/AppKit app: invisible at
 rest, and on hover it unfolds downwards into a panel with a player, a shelf for
 files, clipboard history, your next meetings — and one-click screen sharing to
-a Windows PC.
+a Windows PC or a Google TV.
 
 > Enhanced fork of [akalikbergenov/cyclop](https://github.com/akalikbergenov/cyclop).
 > All credit for the original app goes to its author; this fork adds DeskBeam
@@ -20,7 +20,7 @@ macOS 15 or newer. The first launch needs one permission granted by hand,
 [here is how](#installation).
 
 ```
-0.0 % CPU at rest  ·  ≈40 MB + 14 MB helper  ·  2.1 MB bundle  ·  one permission, and only on a button
+0.0 % CPU at rest  ·  ≈40 MB + 14 MB helper  ·  8 MB bundle  ·  one permission, and only on a button
 ```
 
 The Music tab shows whatever macOS is playing — a player or a browser tab — read
@@ -94,7 +94,7 @@ until you press **Clean Now**.
   added in Settings → Usage. Style and colour are picked in Settings → Idle Screen.
 - **Keep Awake** — Settings → General → *Keep Awake with Lid Closed* keeps the
   Mac running with the lid shut (a single `caffeinate -s`, stopped when Cyclop
-  quits), for builds, downloads or a screen shared to a PC.
+  quits), for builds, downloads or a screen shared to a PC or a TV.
 - **In-app GitHub auto-updates** — Settings → General → *Check for Updates*
   looks at the latest GitHub release, downloads the image and swaps the app in
   place. Only a build signed with the same certificate is installed; an ad-hoc
@@ -142,9 +142,9 @@ prompts, and every one is encrypted and authenticated both ways (Noise,
 - **Open PC** — the PC's screen in a window on this Mac, with its sound and your
   mouse and keyboard. ⌘ acts as Ctrl, ⌃ as the Windows key, ⌥ as Alt; ⌃⌘F is
   full screen. The title bar switches monitors and mutes. macOS keeps its own
-  shortcuts, such as ⌘Tab and ⌘Space. The PC has to be awake and logged in; UAC
-  prompts and the lock screen need the optional DeskBeam service on Windows.
-  Not at the same time as sharing.
+  shortcuts, such as ⌘Tab and ⌘Space. The PC has to be awake and logged in: UAC
+  prompts, the lock screen and windows of administrator apps can't be shown or
+  controlled yet. Not at the same time as sharing.
 
 The listener runs from launch but is an idle socket until a PC connects;
 capture and encoding run only while a share is live. Mode applies from the next
@@ -261,7 +261,7 @@ macOS asks about separately, and it asks when the shelf is opened, not at launch
 Refusing breaks nothing: the card stays, just without a preview.
 
 DeskBeam needs Screen Recording to share the screen, Local Network to be found
-by the PC, and Accessibility only if remote control is switched on. The
+by the PC or the TV, and Accessibility only if remote control is switched on. The
 DeskBeam tab says when Screen Recording or Accessibility is missing and offers
 the button to grant it.
 
