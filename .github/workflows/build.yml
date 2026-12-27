@@ -13,8 +13,11 @@ on:
 
 jobs:
   build:
-    # macOS 15 — минимум приложения: Translation.framework младше не бывает.
-    runs-on: macos-15
+    # Собирается на той же macOS, что и релизы. Минимум приложения, macOS 15,
+    # задан в Package.swift. Машин macos-15 у GitHub не хватает: сборка ждала
+    # 15 минут и падала, не начавшись. На этот случай есть retry.yml.
+    runs-on: macos-26
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 

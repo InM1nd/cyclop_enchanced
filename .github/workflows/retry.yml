@@ -1,0 +1,29 @@
+name: retry
+
+# GitHub отменяет сборку, если за 15 минут не нашел для нее машину с macOS, и
+# помечает ее проваленной, хотя код никто не проверял. Такая сборка
+# запускается заново, всего до четырех попыток. Настоящая ошибка не повторяется.
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Повторить, если ни один шаг не начался
+        run: |
+          STEPS="$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '[.jobs[].steps | length] | add // 0')"
+          echo "шагов выполнено: $STEPS"
+          if [ "$STEPS" = 0 ]; then gh run rerun "$RUN"; fi
