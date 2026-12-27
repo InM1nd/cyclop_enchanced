@@ -371,7 +371,7 @@ final class DeskBeamStore: ObservableObject {
                 do {
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate,
+                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate, references: client.isTV ? DeskBeamCapture.tvReferences : nil,
                         waitForDisplay: mode == .extend || wantsMatch
                     )
                 } catch where matching && isStreaming && mirroredSourceID != nil {
@@ -382,7 +382,7 @@ final class DeskBeamStore: ObservableObject {
                     // Waited for: the screen rejoins the list once unmirrored.
                     codec = try await capture.start(
                         display: displayID, targetSize: target, fps: rate, audio: audio,
-                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate,
+                        hevc: client.supportsHEVC, hevc10: client.supportsHEVC10, showsCursor: !control, bitrate: bitrate, references: client.isTV ? DeskBeamCapture.tvReferences : nil,
                         waitForDisplay: true
                     )
                 }

@@ -44,6 +44,11 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// A TV shares its Wi-Fi with the Mac's: 1440p at 30 Mbps held 60 fps
     /// on a TCL Google TV, 4K at 60 Mbps did not.
     static let tvBitrate = 30_000_000
+    /// Pictures a TV's decoder has to keep. Low-latency mode asks for as
+    /// many as the level allows, 12 at 1440p: legal, and a PC's GPU does
+    /// it, but the TCL's MediaTek decoder refuses the whole stream. With 4
+    /// it plays, and long-term references still repair a dropped stretch.
+    static let tvReferences = 4
 
     /// Public and persisted, unlike `NSLog`'s arguments: what was really
     /// captured and encoded has to be readable from `log show`.
@@ -94,9 +99,10 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     /// Returns the codec family actually used — `"hevc"` when Main 10 was
     /// refused, `"h264"` when HEVC was. `showsCursor`:
     /// off while the PC controls the Mac and draws its own pointer.
-    /// `bitrate`: HEVC's average; H.264 keeps its own.
+    /// `bitrate`: HEVC's average; H.264 keeps its own. `references`: the most
+    /// pictures HEVC may refer to, nil for the encoder's choice.
     @discardableResult
-    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, hevc10: Bool, showsCursor: Bool, bitrate: Int, waitForDisplay: Bool = false) async throws -> String {
+    func start(display displayID: CGDirectDisplayID, targetSize: (width: Int, height: Int), fps: Int, audio: Bool, hevc: Bool, hevc10: Bool, showsCursor: Bool, bitrate: Int, references: Int?, waitForDisplay: Bool = false) async throws -> String {
         await stop()
         var display: SCDisplay?
         let deadline = Date().addingTimeInterval(waitForDisplay ? 3 : 0)
@@ -145,7 +151,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             lastPixelBuffer = nil
             lastPTS = .invalid
             self.fps = fps
-            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc, hevc10: hevc10, bitrate: bitrate)
+            let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: hevc, hevc10: hevc10, bitrate: bitrate, references: references)
             session = made.session
             self.codecType = made.codecType
             ltrEnabled = made.ltr
@@ -181,7 +187,7 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
                 Self.log.error("Capture refused pixel format \(Self.fourCC(format), privacy: .public) (\(error.localizedDescription, privacy: .public)), trying 8-bit")
                 codecType = try queue.sync {
                     teardownSession()
-                    let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: true, hevc10: false, bitrate: bitrate)
+                    let made = try Self.makeSession(width: targetSize.width, height: targetSize.height, fps: fps, hevc: true, hevc10: false, bitrate: bitrate, references: references)
                     session = made.session
                     self.codecType = made.codecType
                     ltrEnabled = made.ltr
@@ -291,10 +297,10 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     }
 
     /// Main 10, else Main, else H.264 — each only if the viewer decodes it.
-    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool, hevc10: Bool, bitrate: Int) throws -> (session: VTCompressionSession, codecType: String, ltr: Bool) {
+    private static func makeSession(width: Int, height: Int, fps: Int, hevc: Bool, hevc10: Bool, bitrate: Int, references: Int?) throws -> (session: VTCompressionSession, codecType: String, ltr: Bool) {
         if hevc10 {
             do {
-                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: true, bitrate: bitrate)
+                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: true, bitrate: bitrate, references: references)
                 return (made.session, "hevc10", made.ltr)
             } catch {
                 log.error("HEVC Main 10 unavailable (\(error.localizedDescription, privacy: .public)), trying 8-bit")
@@ -302,17 +308,17 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
         if hevc || hevc10 {
             do {
-                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: false, bitrate: bitrate)
+                let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_HEVC, tenBit: false, bitrate: bitrate, references: references)
                 return (made.session, "hevc", made.ltr)
             } catch {
                 NSLog("Cyclop: DeskBeam HEVC encoder unavailable (\(error.localizedDescription)), using H.264")
             }
         }
-        let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264, tenBit: false, bitrate: bitrate)
+        let made = try makeSession(width: width, height: height, fps: fps, codec: kCMVideoCodecType_H264, tenBit: false, bitrate: bitrate, references: references)
         return (made.session, "h264", made.ltr)
     }
 
-    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType, tenBit: Bool, bitrate: Int) throws -> (session: VTCompressionSession, ltr: Bool) {
+    private static func makeSession(width: Int, height: Int, fps: Int, codec: CMVideoCodecType, tenBit: Bool, bitrate: Int, references: Int?) throws -> (session: VTCompressionSession, ltr: Bool) {
         func create(_ spec: [CFString: Any]) -> (OSStatus, VTCompressionSession?) {
             var session: VTCompressionSession?
             let status = VTCompressionSessionCreate(
@@ -392,6 +398,10 @@ final class DeskBeamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             // (Low-latency mode refuses `Quality`, -12900, as expected.)
             let status = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
             if status != noErr, key != kVTCompressionPropertyKey_Quality { NSLog("Cyclop: DeskBeam encoder ignored \(key) (\(status))") }
+        }
+        if isHEVC, let references {
+            let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ReferenceBufferCount, value: references as CFNumber)
+            if status != noErr { log.error("Encoder ignored the reference limit (\(status, privacy: .public)), a TV may show black") }
         }
         // Long-term references, so a drop under backpressure is repaired
         // by a P frame instead of an IDR (protocol §5.2). Best effort.
